@@ -1,6 +1,6 @@
-# ☁️ Cloudflare Worker Nav
-
 <div align="center">
+
+<h1>☁️ Cloudflare Worker Nav</h1>
 
 [简体中文](README.md) | English
 
@@ -63,7 +63,7 @@ An open-source personal bookmark startpage built on Cloudflare Workers + D1, fea
 
 ### Prerequisite: Create a D1 Database
 1. Sign in to the [Cloudflare Dashboard](https://dash.cloudflare.com).
-2. Go to **Workers & Pages** → **D1 SQL Database** and create a database named `nav-db`.
+2. Go to **Workers & Pages** → **D1 SQL Database** and create a database named `nav-db` (keep the name as `nav-db` to match `wrangler.toml.example` and the GitHub Actions init step).
 3. Copy the **Database ID** (UUID format).
 
 ### Option 1: GitHub Actions (Recommended)

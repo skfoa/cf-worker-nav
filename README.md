@@ -1,6 +1,6 @@
-# ☁️ Cloudflare Worker Nav
-
 <div align="center">
+
+<h1>☁️ Cloudflare Worker Nav</h1>
 
 简体中文 | [English](README_EN.md)
 
@@ -63,7 +63,7 @@
 
 ### 前置步骤：创建 D1 数据库
 1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com)。
-2. 进入 **Workers & Pages** → **D1 SQL Database**，创建名为 `nav-db` 的数据库。
+2. 进入 **Workers & Pages** → **D1 SQL Database**，创建名为 `nav-db` 的数据库（名称须保持为 `nav-db`，以匹配 `wrangler.toml.example` 和 GitHub Actions 自动建表命令）。
 3. 复制页面上的 **Database ID**（UUID 格式）备用。
 
 ### 方式一：GitHub Actions 自动部署（推荐）
