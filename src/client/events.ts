@@ -242,24 +242,24 @@ export function initEvents(): void {
 
   // 移动端长按编辑/删除
   let longPressTimer: ReturnType<typeof setTimeout> | undefined
-  let longPressTriggered = false
+  let longPressTriggeredAt = 0
 
   document.addEventListener(
     'touchstart',
     (e) => {
-      if (!runtime.isAdmin || runtime.batchMode) return
+      if (!runtime.isAdmin || runtime.batchMode || runtime.sortMode) return
       const card = (e.target as Element | null)?.closest<HTMLElement>('.link-card')
       if (!card) return
-      longPressTriggered = false
+      clearTimeout(longPressTimer)
+      longPressTriggeredAt = 0
       longPressTimer = setTimeout(() => {
-        longPressTriggered = true
-        e.preventDefault()
+        longPressTriggeredAt = Date.now()
         const id = parseInt(card.dataset.linkId || '', 10)
         const link = getAllLinks().find((l) => l.id === id)
         if (link) showLinkActionModal(link)
       }, 500)
     },
-    { passive: false }
+    { passive: true }
   )
 
   document.addEventListener('touchend', () => {
@@ -270,13 +270,24 @@ export function initEvents(): void {
     clearTimeout(longPressTimer)
   })
 
+  document.addEventListener('touchcancel', () => {
+    clearTimeout(longPressTimer)
+  })
+
   document.addEventListener(
     'click',
     (e) => {
-      if (longPressTriggered) {
+      if (!longPressTriggeredAt) return
+      const isRecent = Date.now() - longPressTriggeredAt < 400
+      if (!isRecent) {
+        longPressTriggeredAt = 0
+        return
+      }
+      const targetCard = (e.target as Element | null)?.closest('.link-card')
+      if (targetCard) {
         e.preventDefault()
         e.stopPropagation()
-        longPressTriggered = false
+        longPressTriggeredAt = 0
       }
     },
     true

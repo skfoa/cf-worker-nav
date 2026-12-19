@@ -232,9 +232,22 @@ export class DAO {
   }
 
   async deleteCategory(id: number): Promise<D1Result> {
-    // 级联处理：先解除子分类的父子绑定，再删除该分类下的所有链接，最后删除分类本身
+    // 级联处理：先解除子分类的父子绑定（私有父分类删除时子分类继承私有标记，防止意外公开），再删链接和分类本身
+    const n = this.now()
+    const target = await this.db
+      .prepare('SELECT is_private FROM categories WHERE id = ?')
+      .bind(id)
+      .first<{ is_private: number }>()
+    const promoteStmt =
+      target?.is_private === 1
+        ? this.db
+            .prepare('UPDATE categories SET parent_id = NULL, is_private = 1, updated_at = ? WHERE parent_id = ?')
+            .bind(n, id)
+        : this.db
+            .prepare('UPDATE categories SET parent_id = NULL, updated_at = ? WHERE parent_id = ?')
+            .bind(n, id)
     const results = await this.db.batch([
-      this.db.prepare('UPDATE categories SET parent_id = NULL, updated_at = ? WHERE parent_id = ?').bind(this.now(), id),
+      promoteStmt,
       this.db.prepare('DELETE FROM links WHERE category_id = ?').bind(id),
       this.db.prepare('DELETE FROM categories WHERE id = ?').bind(id),
     ])
@@ -488,53 +501,86 @@ export class DAO {
 
     const n = this.now()
     const existingCats = await this.db.prepare('SELECT id, title, parent_id, is_private FROM categories').all<Category>()
+    const maxCatSortRes = await this.db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM categories')
+      .first<{ max_sort: number }>()
+    let nextCatSort = maxCatSortRes?.max_sort || 0
+
     const catMap = new Map<string, number>()
-    ;(existingCats.results || []).forEach(c => catMap.set(c.title, c.id))
+    const catParentMap = new Map<number, number | null>()
+    const catChildrenCount = new Map<number, number>()
+    for (const c of existingCats.results || []) {
+      catMap.set(c.title, c.id)
+      const pid = c.parent_id ?? null
+      catParentMap.set(c.id, pid)
+      if (pid !== null) {
+        catChildrenCount.set(pid, (catChildrenCount.get(pid) || 0) + 1)
+      }
+    }
 
     let categoriesAdded = 0
 
-    // 1. 确保所有分类存在（包括主分类与子分类）
+    // 1. 确保所有分类存在（按已有最大 sort_order 往后追加）
     for (const group of data) {
-      const catTitle = group.category || group.title
+      const catTitle = String(group.category || group.title || '').trim().slice(0, 100)
       if (catTitle && !catMap.has(catTitle)) {
         const isPriv = group.is_private ? 1 : 0
         const res = await this.db
-          .prepare('INSERT INTO categories (title, is_private, created_at, updated_at) VALUES (?, ?, ?, ?)')
-          .bind(catTitle, isPriv, n, n)
+          .prepare('INSERT INTO categories (title, sort_order, is_private, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(catTitle, ++nextCatSort, isPriv, n, n)
           .run()
         if (res.meta.last_row_id) {
-          catMap.set(catTitle, res.meta.last_row_id)
+          const newId = res.meta.last_row_id as number
+          catMap.set(catTitle, newId)
+          catParentMap.set(newId, null)
           categoriesAdded++
         }
       }
     }
 
-    // 2. 绑定子分类与父分类的关系
+    // 2. 绑定子分类与父分类的关系（强制两级限制并阻止环路）
     for (const group of data) {
-      const catTitle = group.category || group.title
-      if (catTitle && group.parent_category && catMap.has(group.parent_category)) {
+      const catTitle = String(group.category || group.title || '').trim().slice(0, 100)
+      const parentTitle = group.parent_category ? String(group.parent_category).trim().slice(0, 100) : ''
+      if (catTitle && parentTitle && catMap.has(catTitle) && catMap.has(parentTitle)) {
         const catId = catMap.get(catTitle)!
-        const parentId = catMap.get(group.parent_category)!
-        if (catId !== parentId) {
-          await this.db
-            .prepare('UPDATE categories SET parent_id = ?, updated_at = ? WHERE id = ?')
-            .bind(parentId, n, catId)
-            .run()
+        const parentId = catMap.get(parentTitle)!
+        const parentOfTarget = catParentMap.get(parentId) ?? null
+        const childCount = catChildrenCount.get(catId) || 0
+        if (catId !== parentId && parentOfTarget === null && childCount === 0) {
+          const prevParent = catParentMap.get(catId) ?? null
+          if (prevParent !== parentId) {
+            await this.db
+              .prepare('UPDATE categories SET parent_id = ?, updated_at = ? WHERE id = ?')
+              .bind(parentId, n, catId)
+              .run()
+            if (prevParent !== null) {
+              catChildrenCount.set(prevParent, Math.max(0, (catChildrenCount.get(prevParent) || 0) - 1))
+            }
+            catParentMap.set(catId, parentId)
+            catChildrenCount.set(parentId, (catChildrenCount.get(parentId) || 0) + 1)
+          }
         }
       }
     }
 
-    // 3. 查重防重复插入
+    // 3. 查重并按各分类已有最大 sort_order 顺序插入
     const existingLinks = await this.db.prepare('SELECT category_id, url FROM links').all<{ category_id: number; url: string }>()
     const existingLinkSet = new Set<string>()
     ;(existingLinks.results || []).forEach(l => existingLinkSet.add(`${l.category_id}|${l.url}`))
+
+    const maxLinkSortRows = await this.db
+      .prepare('SELECT category_id, COALESCE(MAX(sort_order), 0) AS max_sort FROM links GROUP BY category_id')
+      .all<{ category_id: number; max_sort: number }>()
+    const nextLinkSortMap = new Map<number, number>()
+    ;(maxLinkSortRows.results || []).forEach(r => nextLinkSortMap.set(r.category_id, r.max_sort || 0))
 
     const linkStmts: D1PreparedStatement[] = []
     let skippedCount = 0
     const skippedUrls: string[] = []
 
     for (const group of data) {
-      const catTitle = group.category || group.title
+      const catTitle = String(group.category || group.title || '').trim().slice(0, 100)
       const catId = catTitle ? catMap.get(catTitle) : undefined
       if (catId && Array.isArray(group.items)) {
         for (const item of group.items) {
@@ -552,7 +598,7 @@ export class DAO {
             skippedUrls.push(`${url} (已存在)`)
             continue
           }
-          const itemTitle = (item.name || item.title || '').trim()
+          const itemTitle = (item.name || item.title || '').trim().slice(0, 200)
           if (!itemTitle) {
             skippedCount++
             skippedUrls.push(`${url} (标题为空)`)
@@ -560,14 +606,26 @@ export class DAO {
           }
           existingLinkSet.add(dupKey)
 
+          const nextSort = (nextLinkSortMap.get(catId) || 0) + 1
+          nextLinkSortMap.set(catId, nextSort)
           const isPriv = item.is_private ? 1 : 0
           linkStmts.push(
             this.db
               .prepare(
-                `INSERT INTO links (category_id, title, url, description, icon, is_private, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                `INSERT INTO links (category_id, title, url, description, icon, is_private, sort_order, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
               )
-              .bind(catId, itemTitle, url, item.description || '', item.icon || '', isPriv, n, n)
+              .bind(
+                catId,
+                itemTitle,
+                url,
+                String(item.description || '').slice(0, 500),
+                String(item.icon || '').slice(0, 500),
+                isPriv,
+                nextSort,
+                n,
+                n
+              )
           )
         }
       }

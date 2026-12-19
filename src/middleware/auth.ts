@@ -5,7 +5,7 @@
 import { createMiddleware } from 'hono/factory'
 import { getCookie, setCookie } from 'hono/cookie'
 import { safeCompare } from '../utils/security'
-import { verifySession } from '../utils/session'
+import { signSession, verifySession } from '../utils/session'
 import { DAO } from '../db/dao'
 import type { HonoEnv } from '../types'
 
@@ -96,9 +96,11 @@ export const authMiddleware = createMiddleware<HonoEnv>(async (c, next) => {
   c.set('isRoot', isRoot)
   c.set('isUser', isUser)
 
-  // 3. Sliding Expiration for GET requests authenticated via Cookie
+  // 3. Sliding Expiration for GET requests authenticated via Cookie (re-sign fresh exp)
   if (isCookieAuth && c.req.method === 'GET') {
-    setCookie(c, 'nav_token', cookieToken!, {
+    const cookieSecret = getCookieSecret(c.env)
+    const freshToken = await signSession('root', cookieSecret + c.env.PASSWORD!)
+    setCookie(c, 'nav_token', freshToken, {
       httpOnly: true,
       secure: new URL(c.req.url).protocol === 'https:',
       sameSite: 'Lax',

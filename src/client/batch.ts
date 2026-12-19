@@ -3,13 +3,15 @@
  */
 import type { BatchActionResponse } from './types'
 import { api } from './api'
-import { $, $$, escapeHtml, sysConfirm, toast } from './dom'
+import { $, $$, sysConfirm, toast } from './dom'
 import { reloadData } from './refresh'
-import { navState, runtime } from './state'
+import { buildCategoryOptionsHtml } from './render'
+import { runtime } from './state'
 import { clearVisitCooldown } from './visit'
 import { LETTER_ICON_TOKEN } from './icons'
 
 const SELECTED_CLASSES = ['ring-2', 'ring-primary', 'bg-primary/10']
+let batchBusy = false
 
 export function syncBatchSelectionStyles(): void {
   $$<HTMLElement>('.link-card[data-link-id]').forEach((card) => {
@@ -19,16 +21,17 @@ export function syncBatchSelectionStyles(): void {
   })
 }
 
-function buildCategoryOptionsHtml(): string {
-  const cats = navState.data.filter((c) => c.id !== -1)
-  let html = ''
-  cats.forEach((c) => {
-    html += '<option value="' + c.id + '">' + escapeHtml(c.title) + '</option>'
-    c.children?.forEach((ch) => {
-      html += '<option value="' + ch.id + '">└ ' + escapeHtml(ch.title) + '</option>'
-    })
+function updateBatchSelectionCount(): void {
+  const countEl = $('#batch-selected-count')
+  if (countEl) {
+    countEl.textContent = String(runtime.selectedLinkIds.size)
+  }
+}
+
+function setBatchBarDisabled(disabled: boolean): void {
+  $$<HTMLButtonElement | HTMLSelectElement>('#batch-action-bar button, #batch-action-bar select').forEach((el) => {
+    el.disabled = disabled
   })
-  return html
 }
 
 async function runBatchAction(
@@ -39,6 +42,10 @@ async function runBatchAction(
     | { action: 'icon'; ids: number[]; icon: string },
   successLabel: string
 ): Promise<void> {
+  if (batchBusy) return
+  batchBusy = true
+  setBatchBarDisabled(true)
+  let anySucceeded = false
   try {
     const BATCH_LIMIT = 100
     let totalUpdated = 0
@@ -50,6 +57,7 @@ async function runBatchAction(
         method: 'POST',
         body: JSON.stringify(chunkPayload),
       })
+      anySucceeded = true
       totalUpdated += res.updated || 0
       totalSkipped += res.skipped || 0
       if (payload.action === 'delete') {
@@ -62,10 +70,17 @@ async function runBatchAction(
     await reloadData()
   } catch (err) {
     toast('批量操作失败: ' + (err as Error).message, 'error')
+    if (anySucceeded) {
+      await reloadData()
+    }
+  } finally {
+    batchBusy = false
+    setBatchBarDisabled(false)
   }
 }
 
 export function renderBatchBar(): void {
+  const prevCat = $<HTMLSelectElement>('#batch-target-cat')?.value || ''
   $('#batch-action-bar')?.remove()
   if (!runtime.batchMode) return
 
@@ -75,15 +90,16 @@ export function renderBatchBar(): void {
     'fixed bottom-20 left-1/2 -translate-x-1/2 z-50 nav-modal-box !p-2.5 !rounded-2xl flex flex-wrap items-center justify-center gap-2 shadow-2xl max-w-[95vw]'
 
   const count = runtime.selectedLinkIds.size
+  const selectedCatId = prevCat ? parseInt(prevCat, 10) : undefined
   bar.innerHTML =
-    '<span class="text-xs font-medium px-2 text-base-content/80">已选 <b class="text-primary">' +
+    '<span class="text-xs font-medium px-2 text-base-content/80">已选 <b id="batch-selected-count" class="text-primary">' +
     count +
     '</b> 项</span>' +
     '<button type="button" id="batch-select-all" class="btn btn-ghost btn-xs">全选当前</button>' +
     '<button type="button" id="batch-clear-sel" class="btn btn-ghost btn-xs">清空</button>' +
     '<div class="flex items-center gap-1">' +
     '<select id="batch-target-cat" class="select select-bordered select-xs max-w-[130px]">' +
-    buildCategoryOptionsHtml() +
+    buildCategoryOptionsHtml(Number.isNaN(selectedCatId) ? undefined : selectedCatId) +
     '</select>' +
     '<button type="button" id="batch-move" class="btn btn-primary btn-xs">移动</button>' +
     '</div>' +
@@ -106,13 +122,13 @@ export function renderBatchBar(): void {
       if (!Number.isNaN(id)) runtime.selectedLinkIds.add(id)
     })
     syncBatchSelectionStyles()
-    renderBatchBar()
+    updateBatchSelectionCount()
   })
 
   $('#batch-clear-sel')?.addEventListener('click', () => {
     runtime.selectedLinkIds.clear()
     syncBatchSelectionStyles()
-    renderBatchBar()
+    updateBatchSelectionCount()
   })
 
   $('#batch-exit')?.addEventListener('click', () => {
@@ -177,7 +193,7 @@ export function toggleCardSelection(linkId: number): void {
     runtime.selectedLinkIds.add(linkId)
   }
   syncBatchSelectionStyles()
-  renderBatchBar()
+  updateBatchSelectionCount()
 }
 
 export function exitBatchMode(): void {

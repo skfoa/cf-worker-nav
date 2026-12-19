@@ -156,12 +156,14 @@ export function showSettings(): void {
   renderBgPreview($('#bg-preview'), currentBg)
   void loadTokenList()
 
-  $('#btn-title-save')?.addEventListener('click', async () => {
+  $<HTMLButtonElement>('#btn-title-save')?.addEventListener('click', async function () {
+    const btn = this
     const title = $<HTMLInputElement>('#site-title-input')?.value?.trim() || ''
     if (!title) {
       toast('站点标题不能为空', 'error')
       return
     }
+    btn.disabled = true
     try {
       await api('/api/config', { method: 'POST', body: JSON.stringify({ key: 'title', value: title }) })
       document.title = title
@@ -169,6 +171,8 @@ export function showSettings(): void {
       toast('站点标题已保存', 'success')
     } catch (err) {
       toast('保存失败: ' + (err as Error).message, 'error')
+    } finally {
+      btn.disabled = false
     }
   })
 
@@ -177,8 +181,10 @@ export function showSettings(): void {
     renderBgPreview($('#bg-preview'), url)
   })
 
-  $('#btn-bg-save')?.addEventListener('click', async () => {
+  $<HTMLButtonElement>('#btn-bg-save')?.addEventListener('click', async function () {
+    const btn = this
     const url = $<HTMLInputElement>('#bg-input')?.value?.trim() || ''
+    btn.disabled = true
     try {
       await api('/api/config', { method: 'POST', body: JSON.stringify({ key: 'bg_image', value: url }) })
       toast('背景已保存，刷新生效', 'success')
@@ -186,6 +192,8 @@ export function showSettings(): void {
       navState.config.bg_image = url
     } catch (err) {
       toast('保存失败: ' + (err as Error).message, 'error')
+    } finally {
+      btn.disabled = false
     }
   })
 
@@ -195,29 +203,40 @@ export function showSettings(): void {
     renderBgPreview($('#bg-preview'), '')
   })
 
-  $<HTMLFormElement>('#token-create-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault()
-    const inp = $<HTMLInputElement>('#token-name-input')
-    const name = inp?.value?.trim() || ''
-    if (!name) return
-    try {
-      const res = await api<TokenCreateResponse>('/api/token/create', {
-        method: 'POST',
-        body: JSON.stringify({ name }),
-      })
-      if (inp) inp.value = ''
-      const box = $('#token-once-box')
-      const valInput = $<HTMLInputElement>('#token-once-val')
-      if (box && valInput) {
-        valInput.value = res.token
-        box.classList.remove('hidden')
+  const tokenForm = $<HTMLFormElement>('#token-create-form')
+  if (tokenForm) {
+    let tokenCreating = false
+    tokenForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      if (tokenCreating) return
+      const inp = $<HTMLInputElement>('#token-name-input')
+      const name = inp?.value?.trim() || ''
+      if (!name) return
+      tokenCreating = true
+      const submitBtn = tokenForm.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submitBtn) submitBtn.disabled = true
+      try {
+        const res = await api<TokenCreateResponse>('/api/token/create', {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        })
+        if (inp) inp.value = ''
+        const box = $('#token-once-box')
+        const valInput = $<HTMLInputElement>('#token-once-val')
+        if (box && valInput) {
+          valInput.value = res.token
+          box.classList.remove('hidden')
+        }
+        toast('令牌已生成', 'success')
+        void loadTokenList()
+      } catch (err) {
+        toast('生成失败: ' + (err as Error).message, 'error')
+      } finally {
+        tokenCreating = false
+        if (submitBtn) submitBtn.disabled = false
       }
-      toast('令牌已生成', 'success')
-      void loadTokenList()
-    } catch (err) {
-      toast('生成失败: ' + (err as Error).message, 'error')
-    }
-  })
+    })
+  }
 
   $('#btn-copy-token')?.addEventListener('click', async () => {
     const token = $<HTMLInputElement>('#token-once-val')?.value || ''

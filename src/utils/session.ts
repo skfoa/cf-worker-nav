@@ -5,8 +5,9 @@
 
 import { safeCompare } from './security'
 
-// 签发 Token
-export async function signSession(payload: string, secret: string): Promise<string> {
+const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+async function signRaw(body: string, secret: string): Promise<string> {
   const enc = new TextEncoder()
   const key = await crypto.subtle.importKey(
     'raw',
@@ -15,29 +16,43 @@ export async function signSession(payload: string, secret: string): Promise<stri
     false,
     ['sign']
   )
-  const signatureBuffer = await crypto.subtle.sign('HMAC', key, enc.encode(payload))
-  
-  // Convert ArrayBuffer to Base64 (URL safe variant is better, but standard base64 is fine if URI encoded)
+  const signatureBuffer = await crypto.subtle.sign('HMAC', key, enc.encode(body))
   const signatureArray = Array.from(new Uint8Array(signatureBuffer))
   const signatureBase64 = btoa(String.fromCharCode(...signatureArray))
-  
-  return `${payload}.${signatureBase64}`
+  return `${body}.${signatureBase64}`
 }
 
-// 验证 Token
+// 签发带过期时间的 Token（格式：<payload>:<expMs>.<hmacBase64>）
+export async function signSession(
+  payload: string,
+  secret: string,
+  ttlMs = DEFAULT_SESSION_TTL_MS
+): Promise<string> {
+  const exp = Date.now() + ttlMs
+  return signRaw(`${payload}:${exp}`, secret)
+}
+
+// 验证 Token 签名与服务端过期时间
 export async function verifySession(token: string, secret: string): Promise<string | null> {
   if (!token) return null
-  
+
   const parts = token.split('.')
   if (parts.length !== 2) return null
-  
-  const [payload, signatureBase64] = parts
-  
-  // 重新签名并对比
-  const expectedToken = await signSession(payload, secret)
-  
-  if (await safeCompare(token, expectedToken)) {
-    return payload
+
+  const [body] = parts
+  const expectedToken = await signRaw(body, secret)
+
+  if (!(await safeCompare(token, expectedToken))) {
+    return null
   }
-  return null
+
+  const lastColon = body.lastIndexOf(':')
+  if (lastColon <= 0) return null
+
+  const exp = Number(body.slice(lastColon + 1))
+  if (!Number.isFinite(exp) || Date.now() >= exp) {
+    return null
+  }
+
+  return body.slice(0, lastColon)
 }

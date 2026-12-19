@@ -16,6 +16,7 @@ import {
   toast,
 } from './dom'
 import { reloadData } from './refresh'
+import { buildCategoryOptionsHtml } from './render'
 import { findCatById, navState, runtime } from './state'
 import { clearVisitCooldown } from './visit'
 import { isLetterIcon, isProxyableIconDomain, LETTER_ICON_TOKEN } from './icons'
@@ -170,14 +171,7 @@ function bindMetaFetch(form: HTMLFormElement): void {
 }
 
 export function showAddLinkModal(): void {
-  const cats = navState.data.filter((c) => c.id !== -1)
-  let options = ''
-  cats.forEach((c) => {
-    options += '<option value="' + c.id + '">' + escapeHtml(c.title) + '</option>'
-    c.children?.forEach((ch) => {
-      options += '<option value="' + ch.id + '">└ ' + escapeHtml(ch.title) + '</option>'
-    })
-  })
+  const options = buildCategoryOptionsHtml()
 
   openModal(
     '添加链接',
@@ -198,9 +192,14 @@ export function showAddLinkModal(): void {
   if (linkForm) {
     bindLetterIconToggle(linkForm)
     bindMetaFetch(linkForm)
+    let submitting = false
     linkForm.addEventListener('submit', async (e) => {
       e.preventDefault()
+      if (submitting) return
+      submitting = true
       const form = e.currentTarget as HTMLFormElement
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submitBtn) submitBtn.disabled = true
       const data = {
         category_id: parseInt(getFormFieldValue(form, 'category_id'), 10),
         title: getFormFieldValue(form, 'title'),
@@ -216,6 +215,9 @@ export function showAddLinkModal(): void {
         await reloadData()
       } catch (err) {
         toast('添加失败: ' + (err as Error).message, 'error')
+      } finally {
+        submitting = false
+        if (submitBtn) submitBtn.disabled = false
       }
     })
   }
@@ -358,24 +360,35 @@ export function showAddCatModal(): void {
     })
   })
 
-  $<HTMLFormElement>('#cat-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault()
-    const form = e.currentTarget as HTMLFormElement
-    const data: { title: string; is_private: number; parent_id?: number } = {
-      title: getFormFieldValue(form, 'title'),
-      is_private: isFormCheckboxChecked(form, 'is_private') ? 1 : 0,
-    }
-    const parentId = getFormFieldValue(form, 'parent_id')
-    if (parentId) data.parent_id = parseInt(parentId, 10)
-    try {
-      await api('/api/category', { method: 'POST', body: JSON.stringify(data) })
-      closeAppModal()
-      toast('分类已添加', 'success')
-      await reloadData()
-    } catch (err) {
-      toast('添加失败: ' + (err as Error).message, 'error')
-    }
-  })
+  const catForm = $<HTMLFormElement>('#cat-form')
+  if (catForm) {
+    let catSubmitting = false
+    catForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      if (catSubmitting) return
+      catSubmitting = true
+      const form = e.currentTarget as HTMLFormElement
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submitBtn) submitBtn.disabled = true
+      const data: { title: string; is_private: number; parent_id?: number } = {
+        title: getFormFieldValue(form, 'title'),
+        is_private: isFormCheckboxChecked(form, 'is_private') ? 1 : 0,
+      }
+      const parentId = getFormFieldValue(form, 'parent_id')
+      if (parentId) data.parent_id = parseInt(parentId, 10)
+      try {
+        await api('/api/category', { method: 'POST', body: JSON.stringify(data) })
+        closeAppModal()
+        toast('分类已添加', 'success')
+        await reloadData()
+      } catch (err) {
+        toast('添加失败: ' + (err as Error).message, 'error')
+      } finally {
+        catSubmitting = false
+        if (submitBtn) submitBtn.disabled = false
+      }
+    })
+  }
 }
 
 export function showEditCatModal(cat: CategoryWithItems): void {
@@ -420,25 +433,36 @@ export function showEditCatModal(cat: CategoryWithItems): void {
       '</div></form>'
   )
 
-  $<HTMLFormElement>('#edit-cat-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault()
-    const form = e.currentTarget as HTMLFormElement
-    const rawParent = getFormFieldValue(form, 'parent_id')
-    const data = {
-      id: parseInt(getFormFieldValue(form, 'id'), 10),
-      title: getFormFieldValue(form, 'title'),
-      is_private: isFormCheckboxChecked(form, 'is_private') ? 1 : 0,
-      parent_id: !hasChildren && rawParent ? parseInt(rawParent, 10) : null,
-    }
-    try {
-      await api('/api/category/update', { method: 'POST', body: JSON.stringify(data) })
-      closeAppModal()
-      toast('分类已更新', 'success')
-      await reloadData()
-    } catch (err) {
-      toast('更新失败: ' + (err as Error).message, 'error')
-    }
-  })
+  const editCatForm = $<HTMLFormElement>('#edit-cat-form')
+  if (editCatForm) {
+    let editCatSubmitting = false
+    editCatForm.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      if (editCatSubmitting) return
+      editCatSubmitting = true
+      const form = e.currentTarget as HTMLFormElement
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submitBtn) submitBtn.disabled = true
+      const rawParent = getFormFieldValue(form, 'parent_id')
+      const data = {
+        id: parseInt(getFormFieldValue(form, 'id'), 10),
+        title: getFormFieldValue(form, 'title'),
+        is_private: isFormCheckboxChecked(form, 'is_private') ? 1 : 0,
+        parent_id: !hasChildren && rawParent ? parseInt(rawParent, 10) : null,
+      }
+      try {
+        await api('/api/category/update', { method: 'POST', body: JSON.stringify(data) })
+        closeAppModal()
+        toast('分类已更新', 'success')
+        await reloadData()
+      } catch (err) {
+        toast('更新失败: ' + (err as Error).message, 'error')
+      } finally {
+        editCatSubmitting = false
+        if (submitBtn) submitBtn.disabled = false
+      }
+    })
+  }
 
   $('#btn-delete-cat')?.addEventListener('click', () => {
     sysConfirm('确定删除分类「' + cat.title + '」？分类下的链接也会被删除！', async () => {
@@ -479,15 +503,7 @@ export function showLinkActionModal(link: Link): void {
 }
 
 export function showEditLinkModal(link: Link): void {
-  const cats = navState.data.filter((c) => c.id !== -1)
-  let options = ''
-  cats.forEach((c) => {
-    options += '<option value="' + c.id + '" ' + (c.id === link.category_id ? 'selected' : '') + '>' + escapeHtml(c.title) + '</option>'
-    c.children?.forEach((ch) => {
-      options +=
-        '<option value="' + ch.id + '" ' + (ch.id === link.category_id ? 'selected' : '') + '>└ ' + escapeHtml(ch.title) + '</option>'
-    })
-  })
+  const options = buildCategoryOptionsHtml(link.category_id)
   let linkDomain = ''
   try {
     linkDomain = new URL(link.url).hostname
@@ -542,9 +558,14 @@ export function showEditLinkModal(link: Link): void {
   if (editForm) {
     bindLetterIconToggle(editForm)
     bindMetaFetch(editForm)
+    let submitting = false
     editForm.addEventListener('submit', async (e) => {
       e.preventDefault()
+      if (submitting) return
+      submitting = true
       const form = e.currentTarget as HTMLFormElement
+      const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submitBtn) submitBtn.disabled = true
       const data = {
         id: parseInt(getFormFieldValue(form, 'id'), 10),
         category_id: parseInt(getFormFieldValue(form, 'category_id'), 10),
@@ -561,6 +582,9 @@ export function showEditLinkModal(link: Link): void {
         await reloadData()
       } catch (err) {
         toast('更新失败: ' + (err as Error).message, 'error')
+      } finally {
+        submitting = false
+        if (submitBtn) submitBtn.disabled = false
       }
     })
   }
@@ -578,7 +602,15 @@ export function showEditLinkModal(link: Link): void {
           ...(iconUrl ? { url: iconUrl } : {}),
         }),
       })
-      toast('图标缓存已清除，刷新页面后生效', 'success')
+      const bust = Date.now()
+      $$<HTMLImageElement>(`.link-card[data-link-id="${link.id}"] img`).forEach((img) => {
+        if (img.src.startsWith('/api/icon?')) {
+          const cleanSrc = img.src.replace(/([?&])t=\d+(&|$)/, (_, sep, end) => (end ? sep : ''))
+          img.src = cleanSrc + (cleanSrc.includes('?') ? '&' : '?') + 't=' + bust
+          delete img.dataset.fallbackApplied
+        }
+      })
+      toast('图标缓存已清除并重新加载', 'success')
       this.textContent = '✅ 已刷新'
     } catch (err) {
       toast('刷新失败: ' + (err as Error).message, 'error')

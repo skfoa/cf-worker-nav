@@ -7,8 +7,8 @@ import { $ } from './dom'
 import { initEvents, initSearchEngines } from './events'
 import { initImageErrorFallback, loadVisibleLazyImages } from './icons'
 import { doLogin, showAddCatModal, showAddLinkModal, showLogsModal } from './modals'
-import { setDockActions } from './refresh'
-import { bindSubDropdownHover, initTheme, renderDock, toggleTheme } from './render'
+import { setAfterReloadHook } from './refresh'
+import { bindSubDropdownHover, initDock, initTheme, toggleTheme } from './render'
 import { showSettings } from './settings'
 import { disableSort, loadAdminScripts, toggleSortMode } from './sort'
 import { getAllLinks, runtime } from './state'
@@ -41,7 +41,7 @@ const actions: DockActions = {
   onToggleTheme: toggleTheme,
 }
 
-setDockActions(actions, () => {
+setAfterReloadHook(() => {
   if (!runtime.batchMode) return
   const liveIds = new Set(getAllLinks().map((l) => l.id))
   for (const id of Array.from(runtime.selectedLinkIds)) {
@@ -52,7 +52,7 @@ setDockActions(actions, () => {
 })
 initTheme()
 initSearchEngines()
-renderDock(actions)
+initDock(actions)
 bindSubDropdownHover($('#nav-scroll'), $('#sub-dropdown-container'))
 if (runtime.isAdmin) {
   loadAdminScripts()

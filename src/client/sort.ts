@@ -3,7 +3,8 @@
  */
 import { api } from './api'
 import { $, $$, toast } from './dom'
-import { navState, runtime } from './state'
+import { reloadData } from './refresh'
+import { findCatById, navState, runtime } from './state'
 
 export function loadAdminScripts(): void {
   if (typeof window.Sortable !== 'undefined' || document.getElementById('sortable-script')) return
@@ -16,9 +17,10 @@ export function loadAdminScripts(): void {
 export function enableSort(): void {
   const SortableCls = window.Sortable
   if (typeof SortableCls === 'undefined') return
-  runtime.sortableInstances = []
-  $$<HTMLElement>('.cat-section:not(.hidden) [id^="grid-"]').forEach((grid) => {
+  disableSort()
+  $$<HTMLElement>('.cat-section:not(.hidden) .sub-grid:not(.hidden)').forEach((grid) => {
     if (grid.id === 'grid--1') return
+    const subId = parseInt(grid.dataset.subId || '', 10)
     const instance = new SortableCls(grid, {
       animation: 200,
       ghostClass: 'opacity-30',
@@ -31,8 +33,19 @@ export function enableSort(): void {
           .filter((x) => !Number.isNaN(x.id))
         try {
           await api('/api/link/reorder', { method: 'POST', body: JSON.stringify(items) })
+          const cat = Number.isNaN(subId) ? null : findCatById(subId)
+          if (cat) {
+            const byId = new Map(cat.items.map((l) => [l.id, l]))
+            const reordered = items
+              .map((x) => byId.get(x.id))
+              .filter((l): l is NonNullable<typeof l> => Boolean(l))
+            if (reordered.length === cat.items.length) {
+              cat.items = reordered
+            }
+          }
         } catch {
-          toast('排序保存失败', 'error')
+          toast('排序保存失败，正在恢复', 'error')
+          await reloadData()
         }
       },
     })
@@ -49,6 +62,11 @@ export function toggleSortMode(): void {
   const activeCat = navState.data[runtime.currentCatIdx]
   if (!runtime.sortMode && activeCat && activeCat.id === -1) {
     toast('「常用推荐」为自动汇总分类，请切换到具体分类后再排序', 'info')
+    return
+  }
+  if (!runtime.sortMode && typeof window.Sortable === 'undefined') {
+    loadAdminScripts()
+    toast('排序组件正在加载中，请稍后再试', 'info')
     return
   }
   runtime.sortMode = !runtime.sortMode

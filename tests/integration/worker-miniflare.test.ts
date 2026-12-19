@@ -607,4 +607,138 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     const afterReset = await mf.dispatchFetch(`${ORIGIN}/`)
     expect(afterReset.headers.get('X-Cache')).toBe('MISS')
   })
+
+  it('keeps child categories private when their private parent category is deleted', async () => {
+    const parentRes = (await (
+      await mf.dispatchFetch(`${ORIGIN}/api/category`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+        body: JSON.stringify({ title: 'PrivParent', is_private: 1 }),
+      })
+    ).json()) as { meta: { last_row_id: number } }
+    const parentId = parentRes.meta.last_row_id
+
+    const childRes = (await (
+      await mf.dispatchFetch(`${ORIGIN}/api/category`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+        body: JSON.stringify({ title: 'ChildOfPriv', parent_id: parentId, is_private: 0 }),
+      })
+    ).json()) as { meta: { last_row_id: number } }
+    const childId = childRes.meta.last_row_id
+
+    await mf.dispatchFetch(`${ORIGIN}/api/link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify({
+        category_id: childId,
+        title: 'HiddenUnderPriv',
+        url: 'https://hidden-priv.example.com',
+        is_private: 0,
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 150))
+
+    const guestBefore = await (await mf.dispatchFetch(`${ORIGIN}/`)).text()
+    expect(guestBefore).not.toContain('ChildOfPriv')
+    expect(guestBefore).not.toContain('HiddenUnderPriv')
+
+    const delRes = await mf.dispatchFetch(`${ORIGIN}/api/category/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify({ id: parentId }),
+    })
+    expect(delRes.status).toBe(200)
+    await new Promise((r) => setTimeout(r, 150))
+
+    const guestAfter = await (await mf.dispatchFetch(`${ORIGIN}/`)).text()
+    expect(guestAfter).not.toContain('ChildOfPriv')
+    expect(guestAfter).not.toContain('HiddenUnderPriv')
+
+    const adminData = (await (
+      await mf.dispatchFetch(`${ORIGIN}/api/data`, { headers: { Cookie: adminCookie } })
+    ).json()) as { nav: Array<{ id: number; title: string; is_private: number }> }
+    const promoted = adminData.nav.find((c) => c.id === childId)
+    expect(promoted?.title).toBe('ChildOfPriv')
+    expect(promoted?.is_private).toBe(1)
+
+    await mf.dispatchFetch(`${ORIGIN}/api/category/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify({ id: childId }),
+    })
+  })
+
+  it('prevents parent cycles and 3-level nesting, appends sort_order, and returns 400 on invalid JSON in POST /api/import', async () => {
+    const badJsonRes = await mf.dispatchFetch(`${ORIGIN}/api/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: '{bad json',
+    })
+    expect(badJsonRes.status).toBe(400)
+
+    const impRes = await mf.dispatchFetch(`${ORIGIN}/api/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify([
+        { category: 'CycleA', parent_category: 'CycleB', items: [] },
+        { category: 'CycleB', parent_category: 'CycleA', items: [] },
+        { category: 'Level3Cat', parent_category: 'SubCat', items: [{ title: 'L3Item', url: 'https://l3.example.com' }] },
+        { category: '  TrimmedCat  ', items: [{ title: 'ImpItem', url: 'https://imp-sort.example.com' }] },
+      ]),
+    })
+    expect(impRes.status).toBe(200)
+
+    const adminData = (await (
+      await mf.dispatchFetch(`${ORIGIN}/api/data`, { headers: { Cookie: adminCookie } })
+    ).json()) as {
+      nav: Array<{
+        id: number
+        title: string
+        sort_order: number
+        children?: Array<{ id: number; title: string; children?: Array<{ id: number; title: string }> }>
+      }>
+    }
+
+    const allNodes: Array<{ id: number; title: string; sort_order?: number }> = []
+    for (const c of adminData.nav) {
+      allNodes.push(c)
+      for (const ch of c.children || []) allNodes.push(ch)
+    }
+
+    const cycleNodes = allNodes.filter((c) => c.title === 'CycleA' || c.title === 'CycleB')
+    expect(cycleNodes).toHaveLength(2)
+
+    const level3Top = adminData.nav.find((c) => c.title === 'Level3Cat')
+    expect(level3Top).toBeDefined()
+
+    const trimmedTop = adminData.nav.find((c) => c.title === 'TrimmedCat')
+    expect(trimmedTop).toBeDefined()
+    expect(trimmedTop!.sort_order).toBeGreaterThan(0)
+
+    for (const node of allNodes) {
+      if (['CycleA', 'CycleB', 'Level3Cat', 'TrimmedCat'].includes(node.title)) {
+        await mf.dispatchFetch(`${ORIGIN}/api/category/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+          body: JSON.stringify({ id: node.id }),
+        })
+      }
+    }
+  })
+
+  it('serves /api/icon without browser immutable lock while keeping 7-day edge s-maxage', async () => {
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/cache-hdr.example.com.ico' })
+      .reply(200, 'x'.repeat(200), { headers: { 'content-type': 'image/x-icon' } })
+
+    const res = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=cache-hdr.example.com`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(res.status).toBe(200)
+    const cc = res.headers.get('Cache-Control') || ''
+    expect(cc).toContain('s-maxage=604800')
+    expect(cc).not.toContain('immutable')
+  })
 })

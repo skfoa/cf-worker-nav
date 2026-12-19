@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import vm from 'node:vm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { escapeHtml, sanitizeCssUrl } from '../../src/client/dom'
 import { applyImageFallback, buildLetterAvatarDataUrl, getClientIconSrc, initImageErrorFallback, LETTER_ICON_TOKEN } from '../../src/client/icons'
 
@@ -9,6 +9,8 @@ const origDocument = (globalThis as Record<string, unknown>).document
 const origHTMLImageElement = (globalThis as Record<string, unknown>).HTMLImageElement
 const origLocalStorage = (globalThis as Record<string, unknown>).localStorage
 const origEvent = (globalThis as Record<string, unknown>).Event
+const origFetch = globalThis.fetch
+const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
 
 afterEach(() => {
   ;(globalThis as Record<string, unknown>).window = origWindow
@@ -16,6 +18,10 @@ afterEach(() => {
   ;(globalThis as Record<string, unknown>).HTMLImageElement = origHTMLImageElement
   ;(globalThis as Record<string, unknown>).localStorage = origLocalStorage
   ;(globalThis as Record<string, unknown>).Event = origEvent
+  globalThis.fetch = origFetch
+  if (origNavigatorDesc) {
+    Object.defineProperty(globalThis, 'navigator', origNavigatorDesc)
+  }
 })
 
 describe('Client DOM & Icon fallback', () => {
@@ -147,6 +153,7 @@ describe('Client DOM & Icon fallback', () => {
       close() {},
       classList: { toggle() {}, add() {}, remove() {} },
     })
+    const existingDock = { ...mkEl(), remove: vi.fn() }
     const sandbox = {
       console,
       URL,
@@ -168,7 +175,7 @@ describe('Client DOM & Icon fallback', () => {
       document: {
         documentElement: { setAttribute() {}, getAttribute: () => 'dark' },
         body: { insertBefore() {}, appendChild() {}, firstChild: null, classList: { remove() {}, add() {} } },
-        querySelector: () => mkEl(),
+        querySelector: (sel: string) => (sel === '.floating-dock' ? existingDock : mkEl()),
         querySelectorAll: () => [],
         getElementById: () => null,
         createElement: () => mkEl(),
@@ -182,6 +189,7 @@ describe('Client DOM & Icon fallback', () => {
       fetch: async () => new Response('{}'),
     }
     expect(() => vm.runInNewContext(bundle, sandbox, { filename: 'public/client.min.js' })).not.toThrow()
+    expect(existingDock.remove).not.toHaveBeenCalled()
   })
 
   it('sets raw title on textContent in showLinkActionModal without double-escaping', async () => {
@@ -507,6 +515,398 @@ describe('Client DOM & Icon fallback', () => {
     expect(parentImg.attrs.has('data-src')).toBe(false)
     expect(hiddenChildImg.src).toBe('data:placeholder')
     expect(hiddenChildImg.attrs.get('data-src')).toBe('/api/icon?domain=child.example.com')
+  })
+
+  it('preserves selected target category in batch bar when toggling card selection', async () => {
+    let batchBarEl: { id: string; className: string; innerHTML: string; remove(): void } | null = null
+    const selectedCountEl = { textContent: '0' }
+    let targetCatValue = '1'
+    const targetCatEl = {
+      get value() {
+        return targetCatValue
+      },
+      set value(v: string) {
+        targetCatValue = v
+      },
+    }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      body: {
+        appendChild(el: { id: string; className: string; innerHTML: string; remove(): void }) {
+          batchBarEl = el
+          if (el.innerHTML.includes('batch-target-cat')) {
+            targetCatValue = '1'
+          }
+          const match = el.innerHTML.match(/batch-selected-count[^>]*>(\d+)</)
+          if (match) selectedCountEl.textContent = match[1]
+        },
+      },
+      createElement: () => ({
+        id: '',
+        className: '',
+        innerHTML: '',
+        textContent: '',
+        style: {},
+        remove() {
+          if (this === batchBarEl) batchBarEl = null
+        },
+        appendChild() {},
+        addEventListener() {},
+      }),
+      querySelector: (sel: string) => {
+        if (sel === '#batch-action-bar') return batchBarEl
+        if (sel === '#batch-selected-count') return selectedCountEl
+        if (sel === '#batch-target-cat') return targetCatEl
+        if (sel === '#toast-container') return { appendChild() {} }
+        return null
+      },
+      querySelectorAll: () => [],
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { toggleBatchMode, toggleCardSelection } = await import('../../src/client/batch')
+    navState.data = [
+      {
+        id: 1,
+        title: 'Cat1',
+        sort_order: 0,
+        is_private: 0,
+        created_at: 1,
+        updated_at: 1,
+        items: [
+          {
+            id: 10,
+            category_id: 1,
+            title: 'A',
+            url: 'https://a.example.com',
+            description: '',
+            icon: '',
+            sort_order: 0,
+            is_private: 0,
+            visits: 0,
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+      },
+      { id: 2, title: 'Cat2', sort_order: 1, is_private: 0, created_at: 1, updated_at: 1, items: [] },
+    ]
+    runtime.isAdmin = true
+    runtime.batchMode = false
+    runtime.selectedLinkIds.clear()
+
+    toggleBatchMode()
+    targetCatValue = '2'
+    toggleCardSelection(10)
+
+    expect(targetCatValue).toBe('2')
+    expect(selectedCountEl.textContent).toBe('1')
+  })
+
+  it('refuses to enter sort mode when SortableJS is not loaded yet', async () => {
+    const toasts: string[] = []
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+      Sortable: undefined,
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      head: { appendChild() {} },
+      getElementById: () => null,
+      createElement: () => ({ id: '', src: '', className: '', textContent: '' }),
+      querySelector: (sel: string) =>
+        sel === '#toast-container' ? { appendChild: (el: { textContent: string }) => toasts.push(el.textContent) } : null,
+      querySelectorAll: () => [],
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { toggleSortMode } = await import('../../src/client/sort')
+    navState.data = [{ id: 1, title: 'Cat', sort_order: 0, is_private: 0, created_at: 1, updated_at: 1, items: [] }]
+    runtime.sortMode = false
+
+    toggleSortMode()
+    expect(runtime.sortMode).toBe(false)
+    expect(toasts[toasts.length - 1] || '').toContain('加载中')
+  })
+
+  it('uses passive touchstart and does not swallow modal button clicks after mobile long-press', async () => {
+    const listeners: Record<string, Array<{ fn: (e: unknown) => void; opts?: unknown }>> = {}
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).localStorage = { getItem: () => null, setItem() {} }
+    ;(globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+        ;(listeners[type] ||= []).push({ fn, opts })
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { initEvents } = await import('../../src/client/events')
+    navState.data = [
+      {
+        id: 1,
+        title: 'Cat',
+        sort_order: 0,
+        is_private: 0,
+        created_at: 1,
+        updated_at: 1,
+        items: [
+          {
+            id: 10,
+            category_id: 1,
+            title: 'A',
+            url: 'https://a.example.com',
+            description: '',
+            icon: '',
+            sort_order: 0,
+            is_private: 0,
+            visits: 0,
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+      },
+    ]
+    runtime.isAdmin = true
+    runtime.batchMode = false
+    runtime.sortMode = false
+
+    initEvents()
+
+    const touchstartEntry = listeners.touchstart?.[0]
+    expect(touchstartEntry?.opts).toEqual({ passive: true })
+
+    const origST = globalThis.setTimeout
+    let lpCb: (() => void) | null = null
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === 500) lpCb = fn
+      return 1 as unknown as ReturnType<typeof setTimeout>
+    }) as typeof setTimeout
+    const fakeCard = { dataset: { linkId: '10' }, closest: (s: string) => (s === '.link-card' ? fakeCard : null) }
+    try {
+      touchstartEntry?.fn({ target: fakeCard, preventDefault() {} })
+      if (lpCb) (lpCb as () => void)()
+    } finally {
+      globalThis.setTimeout = origST
+    }
+
+    const captureClick = listeners.click?.find((entry) => entry.opts === true || (entry.opts as { capture?: boolean })?.capture)
+    let modalBtnStopped = false
+    captureClick?.fn({
+      target: { id: 'act-edit', closest: () => null },
+      preventDefault() {},
+      stopPropagation() {
+        modalBtnStopped = true
+      },
+    })
+    expect(modalBtnStopped).toBe(false)
+
+    // 紧接着长按卡片自身的合成 click 应被拦截
+    let cardClickStopped = false
+    captureClick?.fn({
+      target: fakeCard,
+      preventDefault() {},
+      stopPropagation() {
+        cardClickStopped = true
+      },
+    })
+    expect(cardClickStopped).toBe(true)
+  })
+
+  it('binds mouse hover dropdown on touchscreen laptops (hover: hover & pointer: fine with maxTouchPoints > 0)', async () => {
+    vi.resetModules()
+    const scrollEvents: string[] = []
+    const scroll = {
+      addEventListener: (type: string) => {
+        scrollEvents.push(type)
+      },
+      querySelectorAll: () => [],
+    }
+    const container = {
+      addEventListener() {},
+      querySelectorAll: () => [],
+    }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/', search: '' },
+      ontouchstart: null,
+      matchMedia: () => ({ matches: true }),
+      __NAV_STATE__: { data: [], config: {}, isRoot: false, isAdmin: false },
+    }
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { maxTouchPoints: 5 },
+      configurable: true,
+    })
+    ;(globalThis as Record<string, unknown>).document = {
+      addEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+
+    const { bindSubDropdownHover } = await import('../../src/client/render')
+    bindSubDropdownHover(scroll as unknown as HTMLElement, container as unknown as HTMLElement)
+    expect(scrollEvents).toContain('mouseenter')
+  })
+
+  it('reloads matching card icon immediately with cache-busting query after #btn-purge-icon succeeds', async () => {
+    const purgeHandlers: Array<(this: unknown) => Promise<void>> = []
+    const purgeBtn = {
+      disabled: false,
+      textContent: '🔄 刷新图标缓存',
+      dataset: { domain: 'example.com', iconUrl: '' },
+      addEventListener: (_type: string, fn: (this: unknown) => Promise<void>) => {
+        purgeHandlers.push(fn)
+      },
+    }
+    const img = { src: '/api/icon?domain=example.com', dataset: { fallbackApplied: '1' } as Record<string, string> }
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const modalBody = { innerHTML: '' }
+    const modalBox = { style: {} as Record<string, string> }
+    const appModal = { open: false, showModal() { this.open = true }, close() { this.open = false } }
+
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      createElement: () => ({ className: '', textContent: '', remove() {} }),
+      querySelector: (sel: string) => {
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return modalBox
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return modalBody
+        if (sel === '#btn-purge-icon') return purgeBtn
+        if (sel === '#toast-container') return { appendChild() {} }
+        return null
+      },
+      querySelectorAll: (sel: string) => (sel === '.link-card[data-link-id="1"] img' ? [img] : []),
+    }
+
+    const { showEditLinkModal } = await import('../../src/client/modals')
+    showEditLinkModal({
+      id: 1,
+      category_id: 1,
+      title: 'Example',
+      url: 'https://example.com',
+      description: '',
+      icon: '',
+      sort_order: 0,
+      is_private: 0,
+      visits: 0,
+      created_at: 1,
+      updated_at: 1,
+    })
+
+    await purgeHandlers[0]?.call(purgeBtn)
+    expect(img.src).toMatch(/^\/api\/icon\?domain=example\.com&t=\d+$/)
+    expect(img.dataset.fallbackApplied).toBeUndefined()
+  })
+
+  it('keeps renderNav attributes aligned with Navbar.tsx and disables link form submit button while submitting', async () => {
+    const navScroll = { innerHTML: '', className: '', addEventListener() {}, querySelectorAll: () => [] }
+    const subContainer = { innerHTML: '', appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }
+
+    const origInput = (globalThis as Record<string, unknown>).HTMLInputElement
+    const origSelect = (globalThis as Record<string, unknown>).HTMLSelectElement
+    const origTextArea = (globalThis as Record<string, unknown>).HTMLTextAreaElement
+    class MockInput {
+      value = '1'
+      checked = false
+      disabled = false
+      placeholder = ''
+      addEventListener() {}
+    }
+    ;(globalThis as Record<string, unknown>).HTMLInputElement = MockInput
+    ;(globalThis as Record<string, unknown>).HTMLSelectElement = class {}
+    ;(globalThis as Record<string, unknown>).HTMLTextAreaElement = class {}
+
+    const submitHandlers: Array<(e: unknown) => Promise<void>> = []
+    const submitBtn = { disabled: false, textContent: '添加链接' }
+    const linkForm = {
+      elements: {
+        namedItem: () => new MockInput(),
+      },
+      addEventListener: (type: string, fn: (e: unknown) => Promise<void>) => {
+        if (type === 'submit') submitHandlers.push(fn)
+      },
+      querySelector: (sel: string) => (sel === 'button[type="submit"]' ? submitBtn : null),
+    }
+
+    let resolvePost!: (res: Response) => void
+    const pendingPost = new Promise<Response>((resolve) => {
+      resolvePost = resolve
+    })
+    const fetchMock = vi.fn((url: RequestInfo | URL) => {
+      if (String(url) === '/api/link') return pendingPost
+      return Promise.resolve(new Response(JSON.stringify({ nav: [], config: {} }), { status: 200 }))
+    })
+    globalThis.fetch = fetchMock as typeof fetch
+
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const modalBody = { innerHTML: '' }
+    const modalBox = { style: {} as Record<string, string> }
+    const appModal = { open: false, showModal() { this.open = true }, close() { this.open = false } }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      createElement: () => ({ className: '', innerHTML: '', textContent: '', dataset: {}, remove() {} }),
+      querySelector: (sel: string) => {
+        if (sel === '#nav-scroll') return navScroll
+        if (sel === '#sub-dropdown-container') return subContainer
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return modalBox
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return modalBody
+        if (sel === '#link-form') return linkForm
+        if (sel === '#toast-container') return { appendChild() {} }
+        return null
+      },
+      querySelectorAll: () => [],
+    }
+
+    try {
+      const { navState, runtime } = await import('../../src/client/state')
+      const { renderNav } = await import('../../src/client/render')
+      const { showAddLinkModal } = await import('../../src/client/modals')
+
+      navState.data = [
+        { id: 7, title: 'Tools', sort_order: 0, is_private: 0, created_at: 1, updated_at: 1, items: [] },
+        { id: 8, title: 'Docs', sort_order: 1, is_private: 0, created_at: 1, updated_at: 1, items: [] },
+      ]
+      runtime.currentCatIdx = 0
+      renderNav()
+      expect(navScroll.innerHTML).toContain('data-cat-id="7"')
+      expect(navScroll.innerHTML).toContain('data-cat-id="8"')
+      expect(navScroll.innerHTML).toContain('hover:text-base-content')
+
+      showAddLinkModal()
+      const p1 = submitHandlers[0]?.({ preventDefault() {}, currentTarget: linkForm })
+      expect(submitBtn.disabled).toBe(true)
+      const p2 = submitHandlers[0]?.({ preventDefault() {}, currentTarget: linkForm })
+      const linkCalls = fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/link')
+      expect(linkCalls).toHaveLength(1)
+
+      resolvePost(new Response(JSON.stringify({ success: true }), { status: 200 }))
+      await Promise.all([p1, p2])
+      expect(submitBtn.disabled).toBe(false)
+    } finally {
+      ;(globalThis as Record<string, unknown>).HTMLInputElement = origInput
+      ;(globalThis as Record<string, unknown>).HTMLSelectElement = origSelect
+      ;(globalThis as Record<string, unknown>).HTMLTextAreaElement = origTextArea
+    }
   })
 })
 

@@ -8,11 +8,42 @@ import { navState, runtime } from './state'
 
 let subDropdownBound = false
 
+export function buildCategoryOptionsHtml(selectedId?: number): string {
+  const cats = navState.data.filter((c) => c.id !== -1)
+  let html = ''
+  cats.forEach((c) => {
+    html +=
+      '<option value="' +
+      c.id +
+      '"' +
+      (c.id === selectedId ? ' selected' : '') +
+      '>' +
+      escapeHtml(c.title) +
+      '</option>'
+    c.children?.forEach((ch) => {
+      html +=
+        '<option value="' +
+        ch.id +
+        '"' +
+        (ch.id === selectedId ? ' selected' : '') +
+        '>└ ' +
+        escapeHtml(ch.title) +
+        '</option>'
+    })
+  })
+  return html
+}
+
 export function bindSubDropdownHover(scroll: HTMLElement | null, container: HTMLElement | null): void {
   if (!scroll || !container || subDropdownBound) return
   subDropdownBound = true
 
-  const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0
+  const canHover =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      : !('ontouchstart' in window)
+  const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0
+  let lastPointerType = ''
   let hideTimer: ReturnType<typeof setTimeout> | undefined
   let activeDropdownIdx = -1
 
@@ -54,27 +85,7 @@ export function bindSubDropdownHover(scroll: HTMLElement | null, container: HTML
     })
   }
 
-  if (isTouchDevice) {
-    scroll.addEventListener('click', (e) => {
-      const tab = (e.target as Element | null)?.closest<HTMLElement>('.nav-tab')
-      if (tab && tab.dataset.hasChildren) {
-        const idx = parseInt(tab.dataset.idx || '', 10)
-        if (activeDropdownIdx === idx) {
-          hideAllImmediate()
-        } else {
-          showDropdown(idx)
-        }
-      } else {
-        hideAllImmediate()
-      }
-    })
-    document.addEventListener('click', (e) => {
-      const target = e.target as Element | null
-      if (!target?.closest('#nav-scroll') && !target?.closest('#sub-dropdown-container')) {
-        hideAllImmediate()
-      }
-    })
-  } else {
+  if (canHover) {
     scroll.addEventListener(
       'mouseenter',
       (e) => {
@@ -93,6 +104,32 @@ export function bindSubDropdownHover(scroll: HTMLElement | null, container: HTML
     })
     container.addEventListener('mouseleave', hideAll)
   }
+
+  if (!canHover || hasTouch) {
+    scroll.addEventListener('pointerdown', (e) => {
+      lastPointerType = (e as PointerEvent).pointerType || ''
+    })
+    scroll.addEventListener('click', (e) => {
+      if (canHover && lastPointerType !== 'touch' && lastPointerType !== 'pen') return
+      const tab = (e.target as Element | null)?.closest<HTMLElement>('.nav-tab')
+      if (tab && tab.dataset.hasChildren) {
+        const idx = parseInt(tab.dataset.idx || '', 10)
+        if (activeDropdownIdx === idx) {
+          hideAllImmediate()
+        } else {
+          showDropdown(idx)
+        }
+      } else {
+        hideAllImmediate()
+      }
+    })
+    document.addEventListener('click', (e) => {
+      const target = e.target as Element | null
+      if (!target?.closest('#nav-scroll') && !target?.closest('#sub-dropdown-container')) {
+        hideAllImmediate()
+      }
+    })
+  }
 }
 
 export function renderNav(): void {
@@ -107,7 +144,9 @@ export function renderNav(): void {
         '<button type="button" class="nav-tab whitespace-nowrap text-base font-medium transition-all duration-200 border-b-2 pb-1.5 px-1 ' +
         (active
           ? 'text-primary border-primary opacity-100'
-          : 'text-base-content/60 border-transparent opacity-70 hover:opacity-100') +
+          : 'text-base-content/60 border-transparent opacity-70 hover:opacity-100 hover:text-base-content') +
+        '" data-cat-id="' +
+        cat.id +
         '" data-idx="' +
         i +
         '"' +
@@ -282,41 +321,7 @@ export function renderGrid(): void {
   loadVisibleLazyImages(container.querySelector('.cat-section:not(.hidden)'))
 }
 
-export function renderDock(actions: DockActions): void {
-  $('.floating-dock')?.remove()
-
-  const dock = document.createElement('div')
-  dock.className = 'floating-dock'
-  const inner = document.createElement('div')
-  inner.className = 'flex items-center justify-center gap-1'
-
-  const themeBtnHtml =
-    '<button type="button" id="btn-theme-toggle" class="dock-item"><svg id="icon-moon" class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/></svg><svg id="icon-sun" class="dock-icon hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/></svg><span class="dock-text">主题</span></button>'
-  const repoLinkHtml =
-    '<a href="https://github.com/skfoa/cf-worker-nav" target="_blank" rel="noopener" class="dock-item"><svg class="dock-icon" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="dock-text">仓库</span></a>'
-
-  if (!runtime.isAdmin) {
-    const isGhostAdmin = window.location.pathname === '/admin' || window.location.search.includes('admin')
-    const loginBtn = isGhostAdmin
-      ? '<button type="button" id="btn-login" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1"/></svg><span class="dock-text">登录</span></button>'
-      : ''
-    inner.innerHTML = loginBtn + themeBtnHtml + repoLinkHtml
-  } else {
-    inner.innerHTML =
-      '<button type="button" id="btn-add-link" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg><span class="dock-text">添加</span></button>' +
-      '<button type="button" id="btn-add-cat" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 7h4l3-3h10a1 1 0 011 1v12a1 1 0 01-1 1H3a1 1 0 01-1-1V8a1 1 0 011-1z"/></svg><span class="dock-text">分类</span></button>' +
-      '<button type="button" id="btn-toggle-sort" class="dock-item' + (runtime.sortMode ? ' dock-active' : '') + '"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/></svg><span class="dock-text">排序</span></button>' +
-      '<button type="button" id="btn-batch-mode" class="dock-item' + (runtime.batchMode ? ' dock-active' : '') + '"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg><span class="dock-text">多选</span></button>' +
-      '<button type="button" id="btn-settings" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg><span class="dock-text">设置</span></button>' +
-      '<button type="button" id="btn-logs" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg><span class="dock-text">日志</span></button>' +
-      '<button type="button" id="btn-logout" class="dock-item"><svg class="dock-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg><span class="dock-text">退出</span></button>' +
-      themeBtnHtml +
-      repoLinkHtml
-  }
-
-  dock.appendChild(inner)
-  document.body.appendChild(dock)
-
+export function initDock(actions: DockActions): void {
   $('#btn-login')?.addEventListener('click', actions.onLogin)
   $('#btn-add-link')?.addEventListener('click', actions.onAddLink)
   $('#btn-add-cat')?.addEventListener('click', actions.onAddCat)
@@ -330,10 +335,9 @@ export function renderDock(actions: DockActions): void {
   updateThemeIcons(document.documentElement.getAttribute('data-theme') || 'dark')
 }
 
-export function renderAll(actions: DockActions): void {
+export function renderAll(): void {
   renderNav()
   renderGrid()
-  renderDock(actions)
 }
 
 export function applyBackground(url: string): void {

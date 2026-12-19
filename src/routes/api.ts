@@ -179,7 +179,7 @@ api.get('/icon', async (c) => {
           const body = await res.arrayBuffer()
           if (body.byteLength > 0 && body.byteLength <= 512 * 1024) {
             const contentType = ct.includes('octet-stream') ? 'image/png' : ct
-            const cacheControl = 'public, max-age=604800, s-maxage=604800, immutable'
+            const cacheControl = 'public, max-age=86400, s-maxage=604800'
             const response = new Response(body, {
               headers: {
                 'Content-Type': contentType,
@@ -415,11 +415,11 @@ api.get('/icon', async (c) => {
       isGenerated = true
     }
 
-    // 返回并缓存（生成图标缓存 24h，真实图标缓存 7 天 + immutable）
+    // 返回并缓存（真实图标：浏览器 24h、边缘 7 天，避免手动刷新缓存后被 immutable 锁死；兜底图标：24h）
     const ttl = isGenerated ? 86400 : 604800
     const cacheControl = isGenerated
       ? `public, max-age=${ttl}, s-maxage=${ttl}`
-      : `public, max-age=${ttl}, s-maxage=${ttl}, immutable`
+      : `public, max-age=86400, s-maxage=${ttl}`
     const iconSource = isGenerated ? 'generated' : 'fetched'
     const response = new Response(iconBody, {
       headers: {
@@ -662,7 +662,18 @@ api.post('/config', requireAuth, requireRoot, zValidator('json', ConfigUpdateSch
 
 api.post('/import', requireAuth, requireRoot, async (c) => {
   const dao = c.get('dao')
-  const body = await c.req.json()
+  let body: unknown
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'JSON 格式无效', success: false }, 400)
+  }
+  const isValidRoot =
+    Array.isArray(body) ||
+    (Boolean(body) && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data))
+  if (!isValidRoot) {
+    return c.json({ error: '导入格式无效：根节点或 data 字段必须为数组', success: false }, 400)
+  }
   const res = await dao.importData(body)
   purgePublicCache(c)
   return c.json(res)

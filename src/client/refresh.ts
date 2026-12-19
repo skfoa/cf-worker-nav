@@ -1,17 +1,15 @@
 /**
  * src/client/refresh.ts - 数据热重载与重绘协调
  */
-import type { DataResponse, DockActions } from './types'
+import type { DataResponse } from './types'
 import { api } from './api'
 import { renderAll } from './render'
 import { disableSort, enableSort } from './sort'
 import { navState, runtime } from './state'
 
-let dockActions: DockActions | null = null
 let afterReloadHook: (() => void) | null = null
 
-export function setDockActions(actions: DockActions, onAfterReload?: () => void): void {
-  dockActions = actions
+export function setAfterReloadHook(onAfterReload?: () => void): void {
   afterReloadHook = onAfterReload ?? null
 }
 
@@ -28,9 +26,7 @@ export async function reloadData(): Promise<void> {
       const hasSub = Boolean(curCat?.children?.some((ch) => ch.id === runtime.currentSubId))
       if (!hasSub) runtime.currentSubId = null
     }
-    if (dockActions) {
-      renderAll(dockActions)
-    }
+    renderAll()
     if (runtime.sortMode) {
       disableSort()
       enableSort()

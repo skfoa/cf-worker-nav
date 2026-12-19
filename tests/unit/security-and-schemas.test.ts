@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import nodeCrypto from 'node:crypto'
 import { Hono } from 'hono'
 import type { HonoEnv } from '../../src/types'
@@ -30,6 +30,19 @@ describe('Security helpers & Zod schemas', () => {
     expect(await verifySession(token, 'wrong-sec')).toBeNull()
     expect(await verifySession('tampered.' + token.split('.')[1], 'sec-123')).toBeNull()
     expect(await verifySession('', 'sec-123')).toBeNull()
+  })
+
+  it('rejects expired session tokens after 7-day TTL on the server side', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const token = await signSession('root', 'sec-123')
+      expect(await verifySession(token, 'sec-123')).toBe('root')
+      vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000 + 1000)
+      expect(await verifySession(token, 'sec-123')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('compares secrets safely and hashes with salt', async () => {
