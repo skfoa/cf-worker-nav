@@ -22,3 +22,6 @@ wrangler.toml
 
 # 导出的书签备份（含私有分类/链接，不提交到仓库）
 nav-backup-*.json
+
+# IDE 配置
+.idea/
