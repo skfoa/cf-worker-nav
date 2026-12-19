@@ -2,6 +2,7 @@
  * src/index.tsx - Hono 入口 + 全局中间件
  */
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { secureHeaders } from 'hono/secure-headers'
 import { cors } from 'hono/cors'
 import { csrf } from 'hono/csrf'
@@ -20,10 +21,10 @@ app.use('*', timing())
 app.use('*', secureHeaders({
   contentSecurityPolicy: {
     defaultSrc: ["'self'"],
-    scriptSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com', 'https://cdn.jsdelivr.net'],
+    scriptSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
     styleSrc: ["'self'", "'unsafe-inline'"],
     imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
-    fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+    fontSrc: ["'self'"],
     connectSrc: ["'self'"],
     frameAncestors: ["'none'"],
     baseUri: ["'self'"],
@@ -37,10 +38,9 @@ app.use('*', secureHeaders({
 app.use('*', cors({
   origin: (origin, c) => {
     const allowed = c.env.ALLOWED_ORIGIN
-    if (allowed && origin === allowed) return origin
     // 若未配置跨域白名单，则严格禁止跨域带有 credentials 的请求
     // 返回空字符串会使 CORS 校验失败，仅允许完全同源的请求
-    return allowed || ''
+    return allowed && origin === allowed ? origin : ''
   },
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization'],
@@ -61,6 +61,9 @@ app.notFound((c) => {
 })
 
 app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return err.getResponse()
+  }
   console.error(`[Error] ${c.req.path}:`, err.message)
   return c.json({ error: err.message, success: false }, 500)
 })

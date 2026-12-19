@@ -5,7 +5,7 @@ import type { DockActions } from './types'
 import { exitBatchMode, renderBatchBar, syncBatchSelectionStyles, toggleBatchMode } from './batch'
 import { $ } from './dom'
 import { initEvents, initSearchEngines } from './events'
-import { initImageErrorFallback, loadLazyImages } from './icons'
+import { initImageErrorFallback, loadVisibleLazyImages } from './icons'
 import { doLogin, showAddCatModal, showAddLinkModal, showLogsModal } from './modals'
 import { setDockActions } from './refresh'
 import { bindSubDropdownHover, initTheme, renderDock, toggleTheme } from './render'
@@ -60,4 +60,4 @@ if (runtime.isAdmin) {
 initEvents()
 bindVisitTracking()
 initImageErrorFallback()
-loadLazyImages($('.cat-section:not(.hidden)'))
+loadVisibleLazyImages($('.cat-section:not(.hidden)'))

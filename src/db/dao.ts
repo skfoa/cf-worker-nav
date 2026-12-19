@@ -487,7 +487,7 @@ export class DAO {
     if (!Array.isArray(data)) throw new Error('Invalid format: Root or "data" field must be an array')
 
     const n = this.now()
-    let existingCats = await this.db.prepare('SELECT id, title, parent_id, is_private FROM categories').all<Category>()
+    const existingCats = await this.db.prepare('SELECT id, title, parent_id, is_private FROM categories').all<Category>()
     const catMap = new Map<string, number>()
     ;(existingCats.results || []).forEach(c => catMap.set(c.title, c.id))
 
@@ -523,10 +523,6 @@ export class DAO {
         }
       }
     }
-
-    // 刷新分类映射
-    existingCats = await this.db.prepare('SELECT id, title FROM categories').all<Category>()
-    ;(existingCats.results || []).forEach(c => catMap.set(c.title, c.id))
 
     // 3. 查重防重复插入
     const existingLinks = await this.db.prepare('SELECT category_id, url FROM links').all<{ category_id: number; url: string }>()

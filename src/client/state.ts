@@ -10,7 +10,6 @@ if (!navState.config) navState.config = {}
 if (!Array.isArray(navState.data)) navState.data = []
 
 export const runtime = {
-  token: '',
   isAdmin: Boolean(navState.isAdmin),
   currentCatIdx: 0,
   currentSubId: null as number | null,

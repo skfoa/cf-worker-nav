@@ -458,7 +458,7 @@ export function showEditCatModal(cat: CategoryWithItems): void {
 
 export function showLinkActionModal(link: Link): void {
   openModal(
-    escapeHtml(link.title),
+    link.title,
     '<div class="flex flex-col gap-3">' +
       '<a href="' +
       escapeHtml(link.url) +

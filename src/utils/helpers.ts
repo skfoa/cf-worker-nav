@@ -1,28 +1,6 @@
 /**
  * src/utils/helpers.ts - 通用工具函数
  */
-import { resolveLinkIcon } from '../shared/icon'
-
-/**
- * 构建图标代理 URL（若标记为本地首字母图标或非公网域名则直接返回内联 SVG Data URL）
- */
-export function getIconUrl(link: { icon?: string; url: string; title?: string }): string {
-  return resolveLinkIcon(link).iconSrc
-}
-
-/**
- * 🔒 HTML 转义防止 XSS
- * 注：Hono JSX 自动转义，此函数仅用于 JSON 注入到 <script> 时
- */
-export function escapeHtml(str: string | undefined | null): string {
-  if (!str) return ''
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;')
-}
 
 /**
  * 安全地将数据注入到 <script> 标签中

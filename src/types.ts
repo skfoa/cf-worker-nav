@@ -15,7 +15,6 @@ export type Env = {
   PASSWORD?: string
   TOKEN_SALT?: string
   COOKIE_SECRET?: string
-  ENVIRONMENT?: string
   LOG_LEVEL?: string
   ALLOWED_ORIGIN?: string
   TITLE?: string
@@ -33,17 +32,6 @@ export type AppVariables = {
 export type HonoEnv = {
   Bindings: Env
   Variables: AppVariables
-}
-
-// =====================================
-// Data Models (re-exported from src/shared/types)
-// =====================================
-
-export interface ApiToken {
-  id: number
-  name: string
-  token_hash: string
-  created_at: number
 }
 
 // =====================================

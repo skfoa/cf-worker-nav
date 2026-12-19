@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import nodeCrypto from 'node:crypto'
+import { Hono } from 'hono'
+import type { HonoEnv } from '../../src/types'
+import { pages } from '../../src/routes/pages'
 import { signSession, verifySession } from '../../src/utils/session'
 import { safeCompare, hashWithSalt } from '../../src/utils/security'
 import {
@@ -131,6 +134,38 @@ describe('SSR JSX components', () => {
       })
     )
     expect(html).toContain('grid-empty-msg" data-sub-id="2"')
+  })
+
+  it('does not double-escape error message on 500 error page', async () => {
+    const origCaches = (globalThis as Record<string, unknown>).caches
+    ;(globalThis as Record<string, unknown>).caches = {
+      default: {
+        match: async () => undefined,
+        put: async () => {},
+      },
+    }
+    try {
+      const app = new Hono<HonoEnv>()
+      app.use('*', async (c, next) => {
+        c.set('isUser', false)
+        c.set('isRoot', false)
+        c.set('dao', {
+          getAllData: async () => {
+            throw new Error('DB <bad> & fail')
+          },
+        } as unknown as HonoEnv['Variables']['dao'])
+        await next()
+      })
+      app.route('/', pages)
+
+      const res = await app.fetch(new Request('https://nav.test/'))
+      const html = await res.text()
+      expect(res.status).toBe(500)
+      expect(html).toContain('<p>DB &lt;bad&gt; &amp; fail</p>')
+      expect(html).not.toContain('&amp;lt;')
+    } finally {
+      ;(globalThis as Record<string, unknown>).caches = origCaches
+    }
   })
 })
 

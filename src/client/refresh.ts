@@ -15,13 +15,6 @@ export function setDockActions(actions: DockActions, onAfterReload?: () => void)
   afterReloadHook = onAfterReload ?? null
 }
 
-export function getDockActions(): DockActions {
-  if (!dockActions) {
-    throw new Error('DockActions not initialized')
-  }
-  return dockActions
-}
-
 export async function reloadData(): Promise<void> {
   try {
     const fullData = await api<DataResponse>('/api/data')

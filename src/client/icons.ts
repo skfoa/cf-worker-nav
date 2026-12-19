@@ -62,3 +62,7 @@ export function loadLazyImages(container: Element | null): void {
   })
 }
 
+export function loadVisibleLazyImages(section: Element | null): void {
+  loadLazyImages(section?.querySelector('.sub-grid:not(.hidden)') ?? null)
+}
+

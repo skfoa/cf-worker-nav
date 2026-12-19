@@ -117,9 +117,8 @@ function generateLetterSvg(seed: string): string {
 // [GET] 图标代理 (分层降级：DuckDuckGo → HTML解析 → 静态路径竞速 → 首字母生成)
 api.get('/icon', async (c) => {
   const reqUrl = new URL(c.req.url)
-  const allowedOrigin = c.env.ALLOWED_ORIGIN || reqUrl.origin
 
-  // 防盗链：仅允许本站同源（或 ALLOWED_ORIGIN 白名单）发起的图标请求，阻止外站嵌入与无来源直刷
+  // 防盗链（单域名同源）：仅允许本站同源发起的图标请求，阻止外站嵌入与无来源直刷
   const secFetchSite = (c.req.header('Sec-Fetch-Site') || '').toLowerCase()
   const referer = c.req.header('Referer') || ''
   const origin = c.req.header('Origin') || ''
@@ -129,18 +128,16 @@ api.get('/icon', async (c) => {
   if (secFetchSite && secFetchSite !== 'same-origin') {
     return c.text('Forbidden', 403)
   }
-  if (referer && refererOrigin !== reqUrl.origin && refererOrigin !== allowedOrigin) {
+  if (referer && refererOrigin !== reqUrl.origin) {
     return c.text('Forbidden', 403)
   }
-  if (origin && origin !== reqUrl.origin && origin !== allowedOrigin) {
+  if (origin && origin !== reqUrl.origin) {
     return c.text('Forbidden', 403)
   }
   const hasSameOriginSignal =
     secFetchSite === 'same-origin' ||
     refererOrigin === reqUrl.origin ||
-    refererOrigin === allowedOrigin ||
-    origin === reqUrl.origin ||
-    origin === allowedOrigin
+    origin === reqUrl.origin
   if (!hasSameOriginSignal) {
     return c.text('Forbidden', 403)
   }
@@ -240,13 +237,6 @@ api.get('/icon', async (c) => {
 
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-  // 带超时的 fetch
-  async function fetchT(url: string, opts: RequestInit = {}, ms = 5000): Promise<Response> {
-    const ac = new AbortController()
-    const t = setTimeout(() => ac.abort(), ms)
-    try { return await fetch(url, { ...opts, signal: ac.signal }) } finally { clearTimeout(t) }
-  }
-
   // 安全读取 body（限 512KB）
   async function safeBody(res: Response): Promise<ArrayBuffer | null> {
     const cl = res.headers.get('Content-Length')
@@ -256,16 +246,25 @@ api.get('/icon', async (c) => {
   }
 
   // 解析相对 URL
-  function toAbsolute(raw: string): string {
-    if (raw.startsWith('http')) return raw
-    if (raw.startsWith('//')) return `https:${raw}`
-    return `https://${domainLower}${raw.startsWith('/') ? '' : '/'}${raw}`
+  function toAbsolute(raw: string, baseUrl: string): string {
+    try {
+      const resolved = new URL(raw, baseUrl)
+      return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.toString() : ''
+    } catch {
+      return ''
+    }
   }
 
   // 尝试获取图标的通用逻辑，返回 { body, ct } 或 null
   async function tryFetchIcon(url: string, ms = 4000): Promise<{ body: ArrayBuffer; ct: string } | null> {
+    if (!url) return null
     try {
-      const res = await fetchT(url, { headers: { 'User-Agent': ua }, redirect: 'follow' }, ms)
+      const { response: res } = await fetchWithSafeRedirects(url, {
+        selfHostname: reqUrl.hostname,
+        headers: { 'User-Agent': ua },
+        timeoutMs: ms,
+        maxRedirects: 3,
+      })
       if (!res.ok) return null
       const ct = res.headers.get('Content-Type') || ''
       if (!(ct.includes('image') || ct.includes('icon') || ct.includes('svg') || ct.includes('octet-stream'))) return null
@@ -290,7 +289,12 @@ api.get('/icon', async (c) => {
 
     // ═══ 第一层：DuckDuckGo 图标服务 ═══
     try {
-      const res = await fetchT(`https://icons.duckduckgo.com/ip3/${domainLower}.ico`, { headers: { 'User-Agent': ua } })
+      const { response: res } = await fetchWithSafeRedirects(`https://icons.duckduckgo.com/ip3/${domainLower}.ico`, {
+        selfHostname: reqUrl.hostname,
+        headers: { 'User-Agent': ua },
+        timeoutMs: 5000,
+        maxRedirects: 3,
+      })
       if (res.ok) {
         const body = await safeBody(res)
         if (body) {
@@ -303,10 +307,12 @@ api.get('/icon', async (c) => {
     // ═══ 第二层：解析 HTML <head> + manifest ═══
     if (!iconBody) {
       try {
-        const htmlRes = await fetchT(`https://${domainLower}/`, {
+        const { response: htmlRes, finalUrl: htmlFinalUrl } = await fetchWithSafeRedirects(`https://${domainLower}/`, {
+          selfHostname: reqUrl.hostname,
           headers: { 'User-Agent': ua, 'Accept': 'text/html' },
-          redirect: 'follow',
-        }, 5000)
+          timeoutMs: 5000,
+          maxRedirects: 3,
+        })
         if (htmlRes.ok && (htmlRes.headers.get('Content-Type') || '').includes('text/html')) {
           // 流式读取前 32KB
           const reader = htmlRes.body?.getReader()
@@ -336,7 +342,7 @@ api.get('/icon', async (c) => {
           // 并发获取解析出的图标 URL（最多取前 3 个）
           if (iconUrls.length > 0) {
             const iconResults = await Promise.allSettled(
-              iconUrls.slice(0, 3).map(u => tryFetchIcon(toAbsolute(u), 4000))
+              iconUrls.slice(0, 3).map(u => tryFetchIcon(toAbsolute(u, htmlFinalUrl), 4000))
             )
             for (const r of iconResults) {
               if (r.status === 'fulfilled' && r.value) {
@@ -351,9 +357,15 @@ api.get('/icon', async (c) => {
           if (!iconBody) {
             const mm = html.match(/<link\s[^>]*?(?:rel\s*=\s*["']manifest["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["']manifest["'])[^>]*>/i)
             const manifestHref = mm?.[1] || mm?.[2]
-            if (manifestHref) {
+            const manifestUrl = manifestHref ? toAbsolute(manifestHref, htmlFinalUrl) : ''
+            if (manifestUrl) {
               try {
-                const mRes = await fetchT(toAbsolute(manifestHref), { headers: { 'User-Agent': ua } }, 3000)
+                const { response: mRes, finalUrl: manifestFinalUrl } = await fetchWithSafeRedirects(manifestUrl, {
+                  selfHostname: reqUrl.hostname,
+                  headers: { 'User-Agent': ua },
+                  timeoutMs: 3000,
+                  maxRedirects: 3,
+                })
                 if (mRes.ok) {
                   const mj = await mRes.json() as { icons?: Array<{ src: string; sizes?: string; type?: string }> }
                   if (mj.icons?.length) {
@@ -362,7 +374,7 @@ api.get('/icon', async (c) => {
                     )
                     // 并发取前 2 个尺寸最大的
                     const mResults = await Promise.allSettled(
-                      sorted.slice(0, 2).map(i => tryFetchIcon(toAbsolute(i.src), 3000))
+                      sorted.slice(0, 2).map(i => tryFetchIcon(toAbsolute(i.src, manifestFinalUrl), 3000))
                     )
                     for (const r of mResults) {
                       if (r.status === 'fulfilled' && r.value) {
@@ -607,7 +619,9 @@ api.post('/link/delete', requireAuth, requireRoot, zValidator('json', IdSchema),
 api.post('/link/reset-visits', requireAuth, requireRoot, zValidator('json', IdSchema), async (c) => {
   const dao = c.get('dao')
   const { id } = c.req.valid('json')
-  return c.json(await dao.resetVisits(id))
+  const res = await dao.resetVisits(id)
+  purgePublicCache(c)
+  return c.json(res)
 })
 
 api.post('/link/reorder', requireAuth, requireRoot, zValidator('json', ReorderSchema), async (c) => {

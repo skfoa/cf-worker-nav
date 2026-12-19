@@ -144,7 +144,6 @@ export const requireAuth = createMiddleware<HonoEnv>(async (c, next) => {
           lockoutMs: result.lockoutMs,
         }, 429)
       }
-      const remaining = 5 - result.attempts
       return c.json({ error: 'Not Found' }, 404) // Stealth Mode: Fake 404 instead of 401
     }
     return c.text('Not Found', 404) // Stealth Mode: Fake 404 instead of 401

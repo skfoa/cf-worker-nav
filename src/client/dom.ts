@@ -22,7 +22,7 @@ export function sanitizeCssUrl(raw: unknown): string {
   const u = String(raw || '').trim()
   if (!u) return ''
   try {
-    const parsed = new URL(u, window.location.origin)
+    const parsed = new URL(u)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
     return u.replace(/['"\\()\s]/g, (c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase())
   } catch {

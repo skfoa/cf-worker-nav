@@ -9,7 +9,6 @@ interface LayoutProps {
   title: string
   bgImage?: string
   children: unknown
-  nonce?: string
 }
 
 function sanitizeCssUrl(raw?: string): string {
@@ -17,7 +16,7 @@ function sanitizeCssUrl(raw?: string): string {
   return raw.replace(/['"\\()\s]/g, ch => `%${ch.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase()}`)
 }
 
-export const Layout: FC<LayoutProps> = ({ title, bgImage, children, nonce }) => {
+export const Layout: FC<LayoutProps> = ({ title, bgImage, children }) => {
   const safeBgImage = sanitizeCssUrl(bgImage)
   return (
   <html lang="zh-CN" data-theme="dark">

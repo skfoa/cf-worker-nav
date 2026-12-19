@@ -456,4 +456,155 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     })
     expect(((await purge.json()) as { cacheCleared: boolean }).cacheCleared).toBe(true)
   })
+
+  it('preserves Hono HTTPException status codes for CSRF 403 and bodyLimit 413', async () => {
+    const csrfRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: 'https://evil.example.com',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: 'id=1',
+    })
+    expect(csrfRes.status).toBe(403)
+
+    const bigRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: ORIGIN,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ pad: 'a'.repeat(55 * 1024) }),
+    })
+    expect(bigRes.status).toBe(413)
+  })
+
+  it('enforces strict single-domain same-origin on /api/icon and avoids echoing ALLOWED_ORIGIN to mismatched CORS origins', async () => {
+    const { mf: mf2, fetchMock: fm2 } = await createTestWorker({
+      ALLOWED_ORIGIN: 'https://portal.example.com',
+    })
+    try {
+      fm2
+        .get('https://icons.duckduckgo.com')
+        .intercept({ path: '/ip3/github.com.ico' })
+        .reply(200, 'x'.repeat(200), { headers: { 'content-type': 'image/x-icon' } })
+        .persist()
+
+      const refRes = await mf2.dispatchFetch(`${ORIGIN}/api/icon?domain=github.com`, {
+        headers: { Referer: 'https://portal.example.com/' },
+      })
+      expect(refRes.status).toBe(403)
+
+      const originRes = await mf2.dispatchFetch(`${ORIGIN}/api/icon?domain=github.com`, {
+        headers: { Origin: 'https://portal.example.com' },
+      })
+      expect(originRes.status).toBe(403)
+
+      const sameRes = await mf2.dispatchFetch(`${ORIGIN}/api/icon?domain=github.com`, {
+        headers: { 'Sec-Fetch-Site': 'same-origin' },
+      })
+      expect(sameRes.status).toBe(200)
+
+      const evilCors = await mf2.dispatchFetch(`${ORIGIN}/api/health`, {
+        headers: { Origin: 'https://evil.example.com' },
+      })
+      expect(evilCors.headers.get('Access-Control-Allow-Origin')).toBeNull()
+
+      const allowedCors = await mf2.dispatchFetch(`${ORIGIN}/api/health`, {
+        headers: { Origin: 'https://portal.example.com' },
+      })
+      expect(allowedCors.headers.get('Access-Control-Allow-Origin')).toBe('https://portal.example.com')
+    } finally {
+      await mf2.dispose()
+    }
+  })
+
+  it('renders guest SSR Dock consistently on / (no login button, with repo link) vs /admin (with login button, without poisoning / cache)', async () => {
+    const queryAdminRes = await mf.dispatchFetch(`${ORIGIN}/?admin=1`)
+    const queryAdminHtml = await queryAdminRes.text()
+    expect(queryAdminRes.status).toBe(200)
+    expect(queryAdminHtml).toContain('id="btn-login"')
+    expect(queryAdminHtml).toContain('https://github.com/skfoa/cf-worker-nav')
+
+    await new Promise((r) => setTimeout(r, 150))
+
+    const guestHomeRes = await mf.dispatchFetch(`${ORIGIN}/`)
+    const guestHomeHtml = await guestHomeRes.text()
+    expect(guestHomeRes.status).toBe(200)
+    expect(guestHomeHtml).not.toContain('id="btn-login"')
+    expect(guestHomeHtml).toContain('https://github.com/skfoa/cf-worker-nav')
+
+    const guestAdminRes = await mf.dispatchFetch(`${ORIGIN}/admin`)
+    const guestAdminHtml = await guestAdminRes.text()
+    expect(guestAdminRes.status).toBe(200)
+    expect(guestAdminHtml).toContain('id="btn-login"')
+    expect(guestAdminHtml).toContain('https://github.com/skfoa/cf-worker-nav')
+  })
+
+  it('blocks private-IP icon hrefs during /api/icon?domain= HTML parsing', async () => {
+    let hitPrivate = false
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/evil-icon.example.com.ico' })
+      .reply(404, 'no')
+    fetchMock
+      .get('https://evil-icon.example.com')
+      .intercept({ path: '/' })
+      .reply(
+        200,
+        '<html><head><link rel="icon" href="http://127.0.0.1:8080/secret.ico"></head></html>',
+        { headers: { 'content-type': 'text/html' } }
+      )
+    fetchMock
+      .get('http://127.0.0.1:8080')
+      .intercept({ path: '/secret.ico' })
+      .reply(() => {
+        hitPrivate = true
+        return {
+          statusCode: 200,
+          data: 'x'.repeat(200),
+          responseOptions: { headers: { 'content-type': 'image/x-icon' } },
+        }
+      })
+    for (const staticPath of ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']) {
+      fetchMock.get('https://evil-icon.example.com').intercept({ path: staticPath }).reply(404, 'no')
+    }
+
+    const res = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=evil-icon.example.com`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(res.status).toBe(200)
+    expect(hitPrivate).toBe(false)
+    expect(res.headers.get('X-Icon-Source')).toBe('generated')
+  })
+
+  it('purges guest homepage cache when POST /api/link/reset-visits runs', async () => {
+    // 先清理可能残留的缓存并预热 /
+    await mf.dispatchFetch(`${ORIGIN}/api/link/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify({ id: 1 }),
+    })
+    await new Promise((r) => setTimeout(r, 150))
+
+    const warm1 = await mf.dispatchFetch(`${ORIGIN}/`)
+    expect(warm1.status).toBe(200)
+    await new Promise((r) => setTimeout(r, 150))
+
+    const warm2 = await mf.dispatchFetch(`${ORIGIN}/`)
+    expect(warm2.headers.get('X-Cache')).toBe('HIT')
+
+    const resetRes = await mf.dispatchFetch(`${ORIGIN}/api/link/reset-visits`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+      body: JSON.stringify({ id: 1 }),
+    })
+    expect(resetRes.status).toBe(200)
+    await new Promise((r) => setTimeout(r, 150))
+
+    const afterReset = await mf.dispatchFetch(`${ORIGIN}/`)
+    expect(afterReset.headers.get('X-Cache')).toBe('MISS')
+  })
 })

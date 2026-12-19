@@ -2,7 +2,6 @@
  * src/client/api.ts - Fetch 请求封装（鉴权失效重载 + 结构化错误提取）
  */
 import { $ } from './dom'
-import { runtime } from './state'
 
 interface ApiErrorPayload {
   success?: boolean
@@ -14,9 +13,6 @@ export async function api<T = Record<string, unknown>>(path: string, opts: Reque
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((opts.headers as Record<string, string> | undefined) || {}),
-  }
-  if (runtime.token) {
-    headers['Authorization'] = 'Bearer ' + runtime.token
   }
   const res = await fetch(path, { ...opts, credentials: 'include', headers })
   if (res.status === 401 || res.status === 403 || res.status === 404) {

@@ -11,7 +11,7 @@ import { LinkGrid } from '../components/LinkGrid'
 import { Dock } from '../components/Dock'
 import { Modal } from '../components/Modal'
 import { ASSET_VERSIONS } from '../generated/assets'
-import { safeJsonStringify, escapeHtml } from '../utils/helpers'
+import { safeJsonStringify } from '../utils/helpers'
 
 const pages = new Hono<HonoEnv>()
 
@@ -111,12 +111,14 @@ const renderApp = async (c: Context<HonoEnv>) => {
   const isRoot = c.get('isRoot')
   const url = new URL(c.req.url)
   const isHome = url.pathname === '/'
+  const showLogin = url.pathname === '/admin' || url.search.includes('admin')
+  const canCacheGuestHome = !isUser && isHome && !showLogin
 
   // 边缘缓存：仅对未登录访客的首页 (/) 启用 caches.default 缓存 (5分钟)
   const cache = caches.default
   const cacheKey = new Request(`${url.origin}/`, { method: 'GET' })
 
-  if (!isUser && isHome) {
+  if (canCacheGuestHome) {
     try {
       const cached = await cache.match(cacheKey)
       if (cached) {
@@ -156,7 +158,7 @@ const renderApp = async (c: Context<HonoEnv>) => {
       'Vary': 'Cookie, Accept-Encoding',
     }
 
-    if (!isUser && isHome) {
+    if (canCacheGuestHome) {
       headers['Cache-Control'] = 'public, max-age=0, s-maxage=300, stale-while-revalidate=60'
       headers['X-Cache'] = 'MISS'
     } else {
@@ -169,7 +171,7 @@ const renderApp = async (c: Context<HonoEnv>) => {
         <SearchBox />
         <LinkGrid categories={ssrData} isAdmin={isUser} />
         <Modal />
-        <Dock isAdmin={isUser} />
+        <Dock isAdmin={isUser} showLogin={showLogin} />
         {/* 客户端状态注入 */}
         <script dangerouslySetInnerHTML={{ __html: `window.__NAV_STATE__=${clientState};` }} />
         {/* 客户端逻辑 */}
@@ -179,7 +181,7 @@ const renderApp = async (c: Context<HonoEnv>) => {
       headers
     )
 
-    if (!isUser && isHome) {
+    if (canCacheGuestHome) {
       try {
         c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()))
       } catch { /* cache fallback */ }
@@ -192,7 +194,7 @@ const renderApp = async (c: Context<HonoEnv>) => {
       <html>
         <body style="background:#111;color:#fff;font-family:sans-serif;padding:2rem;">
           <h1>🚧 System Error</h1>
-          <p>{escapeHtml(msg)}</p>
+          <p>{msg}</p>
         </body>
       </html>,
       500

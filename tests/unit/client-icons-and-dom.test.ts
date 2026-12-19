@@ -7,11 +7,15 @@ import { applyImageFallback, buildLetterAvatarDataUrl, getClientIconSrc, initIma
 const origWindow = (globalThis as Record<string, unknown>).window
 const origDocument = (globalThis as Record<string, unknown>).document
 const origHTMLImageElement = (globalThis as Record<string, unknown>).HTMLImageElement
+const origLocalStorage = (globalThis as Record<string, unknown>).localStorage
+const origEvent = (globalThis as Record<string, unknown>).Event
 
 afterEach(() => {
   ;(globalThis as Record<string, unknown>).window = origWindow
   ;(globalThis as Record<string, unknown>).document = origDocument
   ;(globalThis as Record<string, unknown>).HTMLImageElement = origHTMLImageElement
+  ;(globalThis as Record<string, unknown>).localStorage = origLocalStorage
+  ;(globalThis as Record<string, unknown>).Event = origEvent
 })
 
 describe('Client DOM & Icon fallback', () => {
@@ -20,6 +24,8 @@ describe('Client DOM & Icon fallback', () => {
     expect(escapeHtml(`<a "'&>`)).toBe('&lt;a &quot;&#039;&amp;&gt;')
     expect(sanitizeCssUrl("https://a.com/x(1)'y z.jpg")).toBe('https://a.com/x%281%29%27y%20z.jpg')
     expect(sanitizeCssUrl('javascript:alert(1)')).toBe('')
+    expect(sanitizeCssUrl('not-a-url')).toBe('')
+    expect(sanitizeCssUrl('/relative/bg.png')).toBe('')
   })
 
   it('builds safe letter avatar SVG and respects data-original-icon before SVG fallback', () => {
@@ -176,6 +182,331 @@ describe('Client DOM & Icon fallback', () => {
       fetch: async () => new Response('{}'),
     }
     expect(() => vm.runInNewContext(bundle, sandbox, { filename: 'public/client.min.js' })).not.toThrow()
+  })
+
+  it('sets raw title on textContent in showLinkActionModal without double-escaping', async () => {
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const modalBody = { innerHTML: '' }
+    const modalBox = { style: {} as Record<string, string> }
+    const appModal = { open: false, showModal() { this.open = true }, close() { this.open = false } }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      querySelector: (sel: string) => {
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return modalBox
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return modalBody
+        return null
+      },
+      querySelectorAll: () => [],
+    }
+
+    const { showLinkActionModal } = await import('../../src/client/modals')
+    showLinkActionModal({
+      id: 1,
+      category_id: 1,
+      title: 'Q&A <Dev>',
+      url: 'https://example.com',
+      description: '',
+      icon: '',
+      sort_order: 0,
+      is_private: 0,
+      visits: 0,
+      created_at: 1,
+      updated_at: 1,
+    })
+    expect(modalTitle.textContent).toBe('Q&A <Dev>')
+  })
+
+  it('ignores contextmenu edit on virtual category id === -1 while opening edit modal for real categories', async () => {
+    const listeners: Record<string, Array<(e: unknown) => void>> = {}
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const modalBody = { innerHTML: '' }
+    const modalBox = { style: {} as Record<string, string> }
+    const appModal = { open: false, showModal() { this.open = true }, close() { this.open = false } }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).localStorage = { getItem: () => null, setItem() {} }
+    ;(globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        ;(listeners[type] ||= []).push(fn)
+      },
+      querySelector: (sel: string) => {
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return modalBox
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return modalBody
+        return null
+      },
+      querySelectorAll: () => [],
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { initEvents } = await import('../../src/client/events')
+    navState.data = [
+      { id: -1, title: '🔥 常用推荐', sort_order: -1, is_private: 0, created_at: 1, updated_at: 1, items: [] },
+      { id: 1, title: '开发', sort_order: 0, is_private: 0, created_at: 1, updated_at: 1, items: [] },
+    ]
+    runtime.isAdmin = true
+
+    initEvents()
+
+    const virtualTab = { dataset: { idx: '0' }, closest: (s: string) => (s === '.nav-tab' ? virtualTab : null) }
+    ;(listeners.contextmenu || []).forEach((fn) => fn({ target: virtualTab, preventDefault() {} }))
+    expect(appModal.open).toBe(false)
+
+    const realTab = { dataset: { idx: '1' }, closest: (s: string) => (s === '.nav-tab' ? realTab : null) }
+    ;(listeners.contextmenu || []).forEach((fn) => fn({ target: realTab, preventDefault() {} }))
+    expect(appModal.open).toBe(true)
+    expect(modalTitle.textContent).toBe('编辑分类')
+  })
+
+  it('runs local search synchronously on Enter within 200ms debounce and opens fresh match instead of stale card', async () => {
+    const docListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const inputListeners: Record<string, Array<(this: unknown, e: unknown) => void>> = {}
+    let staleClicked = false
+    let freshCardClicked = false
+    const staleCard = { href: 'https://stale.example.com', click() { staleClicked = true } }
+    const freshCard = { href: 'https://github.com', click() { freshCardClicked = true } }
+
+    let gridHtml = '<a class="link-card" href="https://stale.example.com"></a>'
+    const searchGrid = {
+      get innerHTML() {
+        return gridHtml
+      },
+      set innerHTML(val: string) {
+        gridHtml = val
+      },
+      querySelector: (sel: string) => {
+        if (!sel.includes('.link-card')) return null
+        return gridHtml.includes('https://github.com') ? freshCard : staleCard
+      },
+    }
+    const searchResults = { classList: { add() {}, remove() {}, toggle() {} } }
+    const searchEmpty = { classList: { add() {}, remove() {}, toggle() {} } }
+    const searchClear = { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} }
+    const searchInput = {
+      tagName: 'INPUT',
+      value: '',
+      placeholder: '',
+      dataset: {} as Record<string, string>,
+      addEventListener: (type: string, fn: (this: unknown, e: unknown) => void) => {
+        ;(inputListeners[type] ||= []).push(fn)
+      },
+      dispatchEvent(ev: { type: string }) {
+        ;(inputListeners[ev.type] || []).forEach((fn) => fn.call(searchInput, ev))
+      },
+      focus() {},
+      select() {},
+      blur() {},
+    }
+
+    const tabListeners: Record<string, Array<(this: unknown, e: unknown) => void>> = {}
+    const localTab = {
+      dataset: { engine: 'local', url: '' },
+      className: '',
+      addEventListener: (type: string, fn: (this: unknown, e: unknown) => void) => {
+        ;(tabListeners[type] ||= []).push(fn)
+      },
+    }
+
+    ;(globalThis as Record<string, unknown>).Event = class {
+      type: string
+      constructor(type: string) {
+        this.type = type
+      }
+    }
+    ;(globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => (k === 'nav_engine' ? 'local' : null),
+      setItem() {},
+    }
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: false, isAdmin: false },
+      open() {},
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      activeElement: searchInput,
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        ;(docListeners[type] ||= []).push(fn)
+      },
+      querySelector: (sel: string) => {
+        if (sel === '#search-input') return searchInput
+        if (sel === '#search-results') return searchResults
+        if (sel === '#search-results-grid') return searchGrid
+        if (sel === '#search-results-grid .link-card') {
+          return gridHtml.includes('https://github.com') ? freshCard : staleCard
+        }
+        if (sel === '#search-empty') return searchEmpty
+        if (sel === '#search-clear') return searchClear
+        return null
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel === '.search-engine-tab') return [localTab]
+        return []
+      },
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { initEvents, initSearchEngines } = await import('../../src/client/events')
+    navState.data = [
+      {
+        id: 1,
+        title: '开发',
+        sort_order: 0,
+        is_private: 0,
+        created_at: 1,
+        updated_at: 1,
+        items: [
+          {
+            id: 10,
+            category_id: 1,
+            title: 'GitHub',
+            url: 'https://github.com',
+            description: 'code',
+            icon: '',
+            sort_order: 0,
+            is_private: 0,
+            visits: 0,
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+      },
+    ]
+    runtime.isAdmin = false
+    runtime.batchMode = false
+
+    initSearchEngines()
+    ;(tabListeners.click || []).forEach((fn) => fn.call(localTab, {}))
+    initEvents()
+
+    searchInput.value = 'github'
+    searchInput.dispatchEvent(new Event('input'))
+
+    let stopped = false
+    const keyEv = {
+      key: 'Enter',
+      preventDefault() {},
+      stopPropagation() {
+        stopped = true
+      },
+    }
+    ;(inputListeners.keydown || []).forEach((fn) => fn.call(searchInput, keyEv))
+    if (!stopped) {
+      ;(docListeners.keydown || []).forEach((fn) => fn(keyEv))
+    }
+
+    expect(staleClicked).toBe(false)
+    expect(searchGrid.innerHTML).toContain('https://github.com')
+    expect(freshCardClicked).toBe(true)
+  })
+
+  it('loads lazy images only for the visible .sub-grid during renderGrid', async () => {
+    const makeImg = (dataSrc: string) => {
+      const attrs = new Map<string, string>([['data-src', dataSrc]])
+      return {
+        src: 'data:placeholder',
+        attrs,
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => {
+          attrs.delete(k)
+        },
+      }
+    }
+
+    const parentImg = makeImg('/api/icon?domain=parent.example.com')
+    const hiddenChildImg = makeImg('/api/icon?domain=child.example.com')
+    const visibleSubGrid = {
+      querySelectorAll: (sel: string) => (sel === 'img[data-src]' ? [parentImg] : []),
+    }
+    const activeSection = {
+      querySelector: (sel: string) => (sel === '.sub-grid:not(.hidden)' ? visibleSubGrid : null),
+      querySelectorAll: (sel: string) => (sel === 'img[data-src]' ? [parentImg, hiddenChildImg] : []),
+    }
+    const linkSections = {
+      innerHTML: '',
+      querySelector: (sel: string) => (sel === '.cat-section:not(.hidden)' ? activeSection : null),
+    }
+
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: false, isAdmin: false },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      querySelector: (sel: string) => (sel === '#link-sections' ? linkSections : null),
+      querySelectorAll: () => [],
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { renderGrid } = await import('../../src/client/render')
+    navState.data = [
+      {
+        id: 1,
+        title: 'Parent',
+        sort_order: 0,
+        is_private: 0,
+        created_at: 1,
+        updated_at: 1,
+        items: [
+          {
+            id: 1,
+            category_id: 1,
+            title: 'ParentLink',
+            url: 'https://parent.example.com',
+            description: '',
+            icon: '',
+            sort_order: 0,
+            is_private: 0,
+            visits: 0,
+            created_at: 1,
+            updated_at: 1,
+          },
+        ],
+        children: [
+          {
+            id: 2,
+            parent_id: 1,
+            title: 'Child',
+            sort_order: 1,
+            is_private: 0,
+            created_at: 1,
+            updated_at: 1,
+            items: [
+              {
+                id: 2,
+                category_id: 2,
+                title: 'ChildLink',
+                url: 'https://child.example.com',
+                description: '',
+                icon: '',
+                sort_order: 0,
+                is_private: 0,
+                visits: 0,
+                created_at: 1,
+                updated_at: 1,
+              },
+            ],
+          },
+        ],
+      },
+    ]
+    runtime.currentCatIdx = 0
+    runtime.currentSubId = null
+
+    renderGrid()
+    expect(parentImg.src).toBe('/api/icon?domain=parent.example.com')
+    expect(parentImg.attrs.has('data-src')).toBe(false)
+    expect(hiddenChildImg.src).toBe('data:placeholder')
+    expect(hiddenChildImg.attrs.get('data-src')).toBe('/api/icon?domain=child.example.com')
   })
 })
 

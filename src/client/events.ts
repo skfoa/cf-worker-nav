@@ -3,7 +3,7 @@
  */
 import { syncBatchSelectionStyles, toggleCardSelection } from './batch'
 import { $, $$, sysConfirm } from './dom'
-import { loadLazyImages } from './icons'
+import { loadVisibleLazyImages } from './icons'
 import { deleteLink, showEditCatModal, showEditLinkModal, showLinkActionModal } from './modals'
 import { linkCardHtml } from './render'
 import { disableSort, enableSort } from './sort'
@@ -33,7 +33,7 @@ function updateActiveSectionGrids(): void {
     const isTarget = runtime.currentSubId ? subId === runtime.currentSubId : subId === catId
     el.classList.toggle('hidden', !isTarget)
   })
-  loadLazyImages(activeSection)
+  loadVisibleLazyImages(activeSection)
 }
 
 export function initSearchEngines(): void {
@@ -54,7 +54,7 @@ export function initSearchEngines(): void {
       })
       const input = $<HTMLInputElement>('#search-input')
       if (input) {
-        input.placeholder = currentEngine === 'local' ? '站内搜索...' : input.dataset?.placeholder || '搜索...'
+        input.placeholder = currentEngine === 'local' ? '站内搜索...' : '搜索...'
         if (currentEngine === 'local' && input.value.trim()) {
           input.dispatchEvent(new Event('input'))
         } else if (currentEngine !== 'local') {
@@ -129,11 +129,40 @@ export function initEvents(): void {
   const searchInput = $<HTMLInputElement>('#search-input')
   const searchClear = $('#search-clear')
 
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+  const runLocalSearch = (rawQuery: string): void => {
+    clearTimeout(searchTimer)
+    const q = rawQuery.trim().toLowerCase()
+    if (!q) return
+    $$('.cat-section').forEach((s) => s.classList.add('hidden'))
+    const results = $('#search-results')
+    const grid = $('#search-results-grid')
+    const empty = $('#search-empty')
+    if (!results || !grid) return
+    results.classList.remove('hidden')
+    const scored: Array<{ link: ReturnType<typeof getAllLinks>[number]; score: number }> = []
+    getAllLinks().forEach((l) => {
+      const title = (l.title || '').toLowerCase()
+      const desc = (l.description || '').toLowerCase()
+      const url = (l.url || '').toLowerCase()
+      let score = 0
+      if (title.includes(q)) score += 100
+      if (desc.includes(q)) score += 10
+      if (url.includes(q)) score += 1
+      if (score > 0) scored.push({ link: l, score })
+    })
+    scored.sort((a, b) => b.score - a.score)
+    grid.innerHTML = scored.map((s) => linkCardHtml(s.link)).join('')
+    empty?.classList.toggle('hidden', scored.length > 0)
+    if (runtime.batchMode) syncBatchSelectionStyles()
+  }
+
   const doSearch = (): void => {
     const q = searchInput?.value?.trim()
     if (!q || !searchInput) return
     if (currentEngine === 'local') {
-      searchInput.dispatchEvent(new Event('input'))
+      runLocalSearch(q)
     } else {
       window.open(currentEngineUrl + encodeURIComponent(q), '_blank')
     }
@@ -145,10 +174,18 @@ export function initEvents(): void {
     searchInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault()
-        doSearch()
+        e.stopPropagation()
+        if (currentEngine === 'local') {
+          const q = searchInput.value.trim()
+          if (!q) return
+          runLocalSearch(q)
+          const firstCard = $<HTMLElement>('#search-results-grid .link-card')
+          if (firstCard) firstCard.click()
+        } else {
+          doSearch()
+        }
       }
     })
-    let searchTimer: ReturnType<typeof setTimeout> | undefined
     searchInput.addEventListener('input', function () {
       const q = this.value.trim().toLowerCase()
       searchClear?.classList.toggle('hidden', !q)
@@ -160,29 +197,7 @@ export function initEvents(): void {
         return
       }
       clearTimeout(searchTimer)
-      searchTimer = setTimeout(() => {
-        $$('.cat-section').forEach((s) => s.classList.add('hidden'))
-        const results = $('#search-results')
-        const grid = $('#search-results-grid')
-        const empty = $('#search-empty')
-        if (!results || !grid) return
-        results.classList.remove('hidden')
-        const scored: Array<{ link: ReturnType<typeof getAllLinks>[number]; score: number }> = []
-        getAllLinks().forEach((l) => {
-          const title = (l.title || '').toLowerCase()
-          const desc = (l.description || '').toLowerCase()
-          const url = (l.url || '').toLowerCase()
-          let score = 0
-          if (title.includes(q)) score += 100
-          if (desc.includes(q)) score += 10
-          if (url.includes(q)) score += 1
-          if (score > 0) scored.push({ link: l, score })
-        })
-        scored.sort((a, b) => b.score - a.score)
-        grid.innerHTML = scored.map((s) => linkCardHtml(s.link)).join('')
-        empty?.classList.toggle('hidden', scored.length > 0)
-        if (runtime.batchMode) syncBatchSelectionStyles()
-      }, 200)
+      searchTimer = setTimeout(() => runLocalSearch(q), 200)
     })
   }
 
@@ -274,15 +289,14 @@ export function initEvents(): void {
     if (!tab) return
     e.preventDefault()
     const idx = parseInt(tab.dataset.idx || '', 10)
-    if (Number.isNaN(idx) || !navState.data[idx]) return
-    showEditCatModal(navState.data[idx])
+    if (Number.isNaN(idx)) return
+    const cat = navState.data[idx]
+    if (!cat || cat.id === -1) return
+    showEditCatModal(cat)
   })
 
   // 全局快捷键
   document.addEventListener('keydown', (e) => {
-    const tag = document.activeElement?.tagName
-    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-
     if (e.key === 'Escape') {
       const appModal = $<HTMLDialogElement>('#app-modal')
       const sysModal = $<HTMLDialogElement>('#sys-modal')
@@ -311,16 +325,6 @@ export function initEvents(): void {
         si.select()
       }
       return
-    }
-
-    if (e.key === 'Enter' && isTyping && document.activeElement === $('#search-input')) {
-      if (currentEngine === 'local') {
-        const firstCard = $<HTMLElement>('#search-results-grid .link-card')
-        if (firstCard) {
-          e.preventDefault()
-          firstCard.click()
-        }
-      }
     }
   })
 }

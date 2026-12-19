@@ -3,7 +3,7 @@
  */
 import type { DockActions, Link } from './types'
 import { $, $$, escapeHtml, sanitizeCssUrl } from './dom'
-import { getClientIconSrc, LAZY_PLACEHOLDER, loadLazyImages } from './icons'
+import { getClientIconSrc, LAZY_PLACEHOLDER, loadVisibleLazyImages } from './icons'
 import { navState, runtime } from './state'
 
 let subDropdownBound = false
@@ -279,12 +279,11 @@ export function renderGrid(): void {
     '<section id="search-results" class="hidden"><div id="search-results-grid" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3"></div>' +
     '<div id="search-empty" class="text-center text-base-content/30 py-16 text-sm hidden">未找到匹配的链接</div></section>'
 
-  loadLazyImages(container.querySelector('.cat-section:not(.hidden)'))
+  loadVisibleLazyImages(container.querySelector('.cat-section:not(.hidden)'))
 }
 
 export function renderDock(actions: DockActions): void {
   $('.floating-dock')?.remove()
-  $('.dock')?.remove()
 
   const dock = document.createElement('div')
   dock.className = 'floating-dock'
