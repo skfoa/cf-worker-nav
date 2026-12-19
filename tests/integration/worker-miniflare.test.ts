@@ -4,6 +4,8 @@ import { ASSET_VERSIONS } from '../../src/generated/assets'
 import { createTestWorker } from '../helpers/worker'
 
 const ORIGIN = 'https://123.pixel5.de5.net'
+const FAKE_PNG_BYTES = Buffer.alloc(120)
+FAKE_PNG_BYTES.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
 
 describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
   let mf: Miniflare
@@ -489,7 +491,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
       fm2
         .get('https://icons.duckduckgo.com')
         .intercept({ path: '/ip3/github.com.ico' })
-        .reply(200, 'x'.repeat(200), { headers: { 'content-type': 'image/x-icon' } })
+        .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
         .persist()
 
       const refRes = await mf2.dispatchFetch(`${ORIGIN}/api/icon?domain=github.com`, {
@@ -548,6 +550,10 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     fetchMock
       .get('https://icons.duckduckgo.com')
       .intercept({ path: '/ip3/evil-icon.example.com.ico' })
+      .reply(404, 'no')
+    fetchMock
+      .get('https://www.google.com')
+      .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent('https://evil-icon.example.com')}&sz=64` })
       .reply(404, 'no')
     fetchMock
       .get('https://evil-icon.example.com')
@@ -731,7 +737,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     fetchMock
       .get('https://icons.duckduckgo.com')
       .intercept({ path: '/ip3/cache-hdr.example.com.ico' })
-      .reply(200, 'x'.repeat(200), { headers: { 'content-type': 'image/x-icon' } })
+      .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
 
     const res = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=cache-hdr.example.com`, {
       headers: { 'Sec-Fetch-Site': 'same-origin' },
@@ -740,5 +746,156 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     const cc = res.headers.get('Cache-Control') || ''
     expect(cc).toContain('s-maxage=604800')
     expect(cc).not.toContain('immutable')
+  })
+
+  it('uses Google Favicon Layer 2 via domain_url=https:// and rejects non-image magic bytes', async () => {
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/s2-rescue.example.com.ico' })
+      .reply(404, 'no')
+    fetchMock
+      .get('https://www.google.com')
+      .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent('https://s2-rescue.example.com')}&sz=64` })
+      .reply(302, '', {
+        headers: {
+          location: 'https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&url=https://s2-rescue.example.com&size=64',
+        },
+      })
+    fetchMock
+      .get('https://t2.gstatic.com')
+      .intercept({ path: '/faviconV2?client=SOCIAL&type=FAVICON&url=https://s2-rescue.example.com&size=64' })
+      .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
+
+    const rescued = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=s2-rescue.example.com`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(rescued.status).toBe(200)
+    expect(rescued.headers.get('X-Icon-Source')).toBe('fetched')
+    expect(rescued.headers.get('Content-Type')).toBe('image/png')
+
+    // 伪装成 application/octet-stream 的 HTML 错误页必须被 Magic Bytes 拒绝
+    const badHtml = '<html><body>' + 'not an image '.repeat(20) + '</body></html>'
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/fake-ct.example.com.ico' })
+      .reply(200, badHtml, { headers: { 'content-type': 'application/octet-stream' } })
+    fetchMock
+      .get('https://www.google.com')
+      .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent('https://fake-ct.example.com')}&sz=64` })
+      .reply(404, 'no')
+    fetchMock
+      .get('https://fake-ct.example.com')
+      .intercept({ path: '/' })
+      .reply(404, 'no')
+    for (const staticPath of ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']) {
+      fetchMock
+        .get('https://fake-ct.example.com')
+        .intercept({ path: staticPath })
+        .reply(200, badHtml, { headers: { 'content-type': 'application/octet-stream' } })
+    }
+
+    const rejected = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=fake-ct.example.com`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(rejected.status).toBe(200)
+    expect(rejected.headers.get('X-Icon-Source')).toBe('generated')
+    expect(rejected.headers.get('Content-Type')).toBe('image/svg+xml')
+  })
+
+  it('falls back from failed custom icon URL to domain probing when domain= is provided, and keeps generated-fallback without domain=', async () => {
+    const deadUrl = 'https://yescaptcha.example.com/old.png'
+    fetchMock
+      .get('https://yescaptcha.example.com')
+      .intercept({ path: '/old.png' })
+      .reply(404, 'gone')
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/yescaptcha.example.com.ico' })
+      .reply(404, 'no')
+    fetchMock
+      .get('https://www.google.com')
+      .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent('https://yescaptcha.example.com')}&sz=64` })
+      .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
+
+    const fallbackRes = await mf.dispatchFetch(
+      `${ORIGIN}/api/icon?url=${encodeURIComponent(deadUrl)}&domain=yescaptcha.example.com`,
+      { headers: { 'Sec-Fetch-Site': 'same-origin' } }
+    )
+    expect(fallbackRes.status).toBe(200)
+    expect(fallbackRes.headers.get('X-Icon-Source')).toBe('fallback-domain')
+    expect(fallbackRes.headers.get('Cache-Control')).toContain('s-maxage=86400')
+    expect(fallbackRes.headers.get('Content-Type')).toBe('image/png')
+
+    const deadNoDomain = 'https://nodomain.example.com/old.png'
+    fetchMock
+      .get('https://nodomain.example.com')
+      .intercept({ path: '/old.png' })
+      .reply(403, 'forbidden')
+    const noDomainRes = await mf.dispatchFetch(
+      `${ORIGIN}/api/icon?url=${encodeURIComponent(deadNoDomain)}`,
+      { headers: { 'Sec-Fetch-Site': 'same-origin' } }
+    )
+    expect(noDomainRes.status).toBe(200)
+    expect(noDomainRes.headers.get('X-Icon-Source')).toBe('generated-fallback')
+    expect(noDomainRes.headers.get('Content-Type')).toBe('image/svg+xml')
+  })
+
+  it('falls back to safe parent domain DDG/Google for app subdomains and never queries public hosting suffixes', async () => {
+    const missDomain = async (host: string) => {
+      fetchMock.get('https://icons.duckduckgo.com').intercept({ path: `/ip3/${host}.ico` }).reply(404, 'no')
+      fetchMock
+        .get('https://www.google.com')
+        .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent(`https://${host}`)}&sz=64` })
+        .reply(404, 'no')
+      fetchMock.get(`https://${host}`).intercept({ path: '/' }).reply(403, 'blocked')
+      for (const staticPath of ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']) {
+        fetchMock.get(`https://${host}`).intercept({ path: staticPath }).reply(404, 'no')
+      }
+    }
+
+    await missDomain('hub.weirdhost.example')
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/weirdhost.example.ico' })
+      .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
+
+    const parentRes = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=hub.weirdhost.example`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(parentRes.status).toBe(200)
+    expect(parentRes.headers.get('X-Icon-Source')).toBe('fetched')
+
+    await missDomain('dash.domain.digitalplat.org')
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/domain.digitalplat.org.ico' })
+      .reply(200, FAKE_PNG_BYTES, { headers: { 'content-type': 'image/png' } })
+
+    const deepParentRes = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=dash.domain.digitalplat.org`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(deepParentRes.status).toBe(200)
+    expect(deepParentRes.headers.get('X-Icon-Source')).toBe('fetched')
+
+    let queriedPublicSuffix = false
+    await missDomain('app.pages.dev')
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: '/ip3/pages.dev.ico' })
+      .reply(() => {
+        queriedPublicSuffix = true
+        return {
+          statusCode: 200,
+          data: FAKE_PNG_BYTES,
+          responseOptions: { headers: { 'content-type': 'image/png' } },
+        }
+      })
+
+    const suffixRes = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=app.pages.dev`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(suffixRes.status).toBe(200)
+    expect(queriedPublicSuffix).toBe(false)
+    expect(suffixRes.headers.get('X-Icon-Source')).toBe('generated')
   })
 })

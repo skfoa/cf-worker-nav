@@ -79,6 +79,26 @@ describe('Client DOM & Icon fallback', () => {
     expect(normalRes.isInline).toBe(false)
     expect(normalRes.iconSrc).toBe('/api/icon?domain=github.com')
 
+    const customWithDomain = getClientIconSrc({
+      title: 'YesCaptcha',
+      url: 'https://yescaptcha.com',
+      icon: 'https://yescaptcha.com/old.png',
+    })
+    expect(customWithDomain.isInline).toBe(false)
+    expect(customWithDomain.originalIcon).toBe('https://yescaptcha.com/old.png')
+    expect(customWithDomain.iconSrc).toBe(
+      '/api/icon?url=https%3A%2F%2Fyescaptcha.com%2Fold.png&domain=yescaptcha.com'
+    )
+
+    const customOnIp = getClientIconSrc({
+      title: 'NAS',
+      url: 'http://192.168.1.2',
+      icon: 'https://cdn.example.com/nas.png',
+    })
+    expect(customOnIp.isInline).toBe(false)
+    expect(customOnIp.originalIcon).toBe('https://cdn.example.com/nas.png')
+    expect(customOnIp.iconSrc).toBe('/api/icon?url=https%3A%2F%2Fcdn.example.com%2Fnas.png')
+
     // 标题以代理对 Emoji 开头时不得因 charAt(0) 拆断高位代理导致 encodeURIComponent 抛 URIError
     const emojiRes = getClientIconSrc({ title: '🚀 面板', url: 'https://123.void.gv.uy', icon: LETTER_ICON_TOKEN })
     expect(emojiRes.isInline).toBe(true)
@@ -767,7 +787,18 @@ describe('Client DOM & Icon fallback', () => {
         purgeHandlers.push(fn)
       },
     }
-    const img = { src: '/api/icon?domain=example.com', dataset: { fallbackApplied: '1' } as Record<string, string> }
+    const img = {
+      src: 'https://nav.test/api/icon?domain=example.com',
+      dataset: { fallbackApplied: '1' } as Record<string, string>,
+      getAttribute: () => '/api/icon?domain=example.com',
+      removeAttribute() {},
+    }
+    const fallbackImg = {
+      src: 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E',
+      dataset: { fallbackApplied: '1' } as Record<string, string>,
+      getAttribute: () => 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E',
+      removeAttribute() {},
+    }
     const modalTitle = { textContent: '', style: {} as Record<string, string> }
     const modalBody = { innerHTML: '' }
     const modalBox = { style: {} as Record<string, string> }
@@ -789,7 +820,7 @@ describe('Client DOM & Icon fallback', () => {
         if (sel === '#toast-container') return { appendChild() {} }
         return null
       },
-      querySelectorAll: (sel: string) => (sel === '.link-card[data-link-id="1"] img' ? [img] : []),
+      querySelectorAll: (sel: string) => (sel === '.link-card[data-link-id="1"] img' ? [img, fallbackImg] : []),
     }
 
     const { showEditLinkModal } = await import('../../src/client/modals')
@@ -810,6 +841,8 @@ describe('Client DOM & Icon fallback', () => {
     await purgeHandlers[0]?.call(purgeBtn)
     expect(img.src).toMatch(/^\/api\/icon\?domain=example\.com&t=\d+$/)
     expect(img.dataset.fallbackApplied).toBeUndefined()
+    expect(fallbackImg.src).toMatch(/^\/api\/icon\?domain=example\.com&t=\d+$/)
+    expect(fallbackImg.dataset.fallbackApplied).toBeUndefined()
   })
 
   it('keeps renderNav attributes aligned with Navbar.tsx and disables link form submit button while submitting', async () => {

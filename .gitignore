@@ -19,3 +19,6 @@ Thumbs.db
 # wrangler 配置 (含私有 database_id，不提交到仓库)
 # 首次使用请复制 wrangler.toml.example 为 wrangler.toml 并填入你的 D1 ID
 wrangler.toml
+
+# 导出的书签备份（含私有分类/链接，不提交到仓库）
+nav-backup-*.json

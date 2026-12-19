@@ -19,7 +19,7 @@ import { reloadData } from './refresh'
 import { buildCategoryOptionsHtml } from './render'
 import { findCatById, navState, runtime } from './state'
 import { clearVisitCooldown } from './visit'
-import { isLetterIcon, isProxyableIconDomain, LETTER_ICON_TOKEN } from './icons'
+import { getClientIconSrc, isLetterIcon, isProxyableIconDomain, LETTER_ICON_TOKEN } from './icons'
 
 export function doLogin(): void {
   openModal(
@@ -602,11 +602,28 @@ export function showEditLinkModal(link: Link): void {
           ...(iconUrl ? { url: iconUrl } : {}),
         }),
       })
+      const resolved = getClientIconSrc(link)
       const bust = Date.now()
       $$<HTMLImageElement>(`.link-card[data-link-id="${link.id}"] img`).forEach((img) => {
-        if (img.src.startsWith('/api/icon?')) {
-          const cleanSrc = img.src.replace(/([?&])t=\d+(&|$)/, (_, sep, end) => (end ? sep : ''))
-          img.src = cleanSrc + (cleanSrc.includes('?') ? '&' : '?') + 't=' + bust
+        const rawAttr = typeof img.getAttribute === 'function' ? img.getAttribute('src') : null
+        const candidate = rawAttr || img.src || ''
+        let baseSrc = ''
+        try {
+          const parsed = new URL(candidate, window.location.origin)
+          if (parsed.origin === window.location.origin && parsed.pathname === '/api/icon') {
+            baseSrc = parsed.pathname + parsed.search
+          }
+        } catch {
+          if (candidate.startsWith('/api/icon?')) baseSrc = candidate
+        }
+        if (!baseSrc && !resolved.isInline) {
+          baseSrc = resolved.iconSrc
+        }
+        if (baseSrc) {
+          const nextUrl = new URL(baseSrc, window.location.origin)
+          nextUrl.searchParams.set('t', String(bust))
+          img.src = nextUrl.pathname + nextUrl.search
+          if (typeof img.removeAttribute === 'function') img.removeAttribute('data-src')
           delete img.dataset.fallbackApplied
         }
       })

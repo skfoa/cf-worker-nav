@@ -16,7 +16,8 @@ import { requireAuth, requireRoot, getCookieSecret } from '../middleware/auth'
 import { signSession } from '../utils/session'
 import { safeCompare } from '../utils/security'
 import { assertSafePublicUrl, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname } from '../utils/ssrf'
-import { ICON_DOMAIN_REGEX } from '../shared/icon'
+import { buildLetterAvatarSvg, ICON_DOMAIN_REGEX } from '../shared/icon'
+import { getFallbackParentDomain, isGoogleDefaultGlobe, sniffImageContentType } from '../utils/icon'
 
 const api = new Hono<HonoEnv>()
 
@@ -99,22 +100,7 @@ api.post('/visit', async (c) => {
   }
 })
 
-// 辅助函数：生成美观的彩色渐变首字母 SVG 图标
-function generateLetterSvg(seed: string): string {
-  const clean = seed.replace(/^https?:\/\//i, '').replace(/^www\./i, '')
-  const letter = clean.charAt(0).toUpperCase() || '?'
-  const hue = (letter.charCodeAt(0) * 37) % 360
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-    <defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:hsl(${hue},65%,55%)"/>
-      <stop offset="100%" style="stop-color:hsl(${(hue + 30) % 360},55%,45%)"/>
-    </linearGradient></defs>
-    <rect width="64" height="64" rx="14" fill="url(#g)"/>
-    <text x="32" y="32" font-family="system-ui,sans-serif" font-size="30" font-weight="600" fill="white" text-anchor="middle" dominant-baseline="central">${letter}</text>
-  </svg>`
-}
-
-// [GET] 图标代理 (分层降级：DuckDuckGo → HTML解析 → 静态路径竞速 → 首字母生成)
+// [GET] 图标代理 (分层降级：自定义 URL → DuckDuckGo → Google Favicon → HTML解析 → 静态路径竞速 → 安全父域名 → 首字母生成)
 api.get('/icon', async (c) => {
   const reqUrl = new URL(c.req.url)
 
@@ -144,8 +130,170 @@ api.get('/icon', async (c) => {
 
   const directUrl = c.req.query('url')
   const domain = c.req.query('domain')
+  const selfHostLower = reqUrl.hostname.toLowerCase()
+  const cache = caches.default
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-  // ═══ 模式一：直接代理指定 URL（用户手动填写的自定义图标地址） ═══
+  // 解析相对 URL
+  function toAbsolute(raw: string, baseUrl: string): string {
+    try {
+      const resolved = new URL(raw, baseUrl)
+      return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.toString() : ''
+    } catch {
+      return ''
+    }
+  }
+
+  // 安全抓取并校验图片 Magic Bytes（限 512KB，可选过滤 Google 默认地球图）
+  async function tryFetchImage(
+    url: string,
+    opts: { timeoutMs?: number; minBytes?: number; rejectGoogleGlobe?: boolean } = {}
+  ): Promise<{ body: ArrayBuffer; ct: string } | null> {
+    if (!url) return null
+    const { timeoutMs = 4000, minBytes = 101, rejectGoogleGlobe = false } = opts
+    try {
+      const { response: res } = await fetchWithSafeRedirects(url, {
+        selfHostname: reqUrl.hostname,
+        headers: { 'User-Agent': ua },
+        timeoutMs,
+        maxRedirects: 3,
+      })
+      if (!res.ok) {
+        res.body?.cancel().catch(() => {})
+        return null
+      }
+      const cl = res.headers.get('Content-Length')
+      if (cl && parseInt(cl, 10) > 512 * 1024) {
+        res.body?.cancel().catch(() => {})
+        return null
+      }
+      const body = await res.arrayBuffer()
+      if (body.byteLength < minBytes || body.byteLength > 512 * 1024) return null
+      const magicCt = sniffImageContentType(body)
+      if (!magicCt) return null
+      if (rejectGoogleGlobe && (await isGoogleDefaultGlobe(body))) return null
+      const rawCt = (res.headers.get('Content-Type') || '').trim()
+      const ct = rawCt.toLowerCase().startsWith('image/') ? rawCt : magicCt
+      return { body, ct }
+    } catch {
+      return null
+    }
+  }
+
+  // DuckDuckGo → Google Favicon（使用 domain_url=https:// 避免 HTTPS 站点被降级成 http:// 导致 404）
+  async function tryFetchDdgAndGoogle(targetHost: string): Promise<{ body: ArrayBuffer; ct: string } | null> {
+    const ddg = await tryFetchImage(`https://icons.duckduckgo.com/ip3/${targetHost}.ico`, {
+      timeoutMs: 4000,
+      minBytes: 101,
+    })
+    if (ddg) return ddg
+    return tryFetchImage(
+      `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(`https://${targetHost}`)}&sz=64`,
+      { timeoutMs: 4000, minBytes: 101, rejectGoogleGlobe: true }
+    )
+  }
+
+  // 按域名分层探测图标：DDG/Google → HTML <head> + manifest → 常见静态路径 → 安全父域名 DDG/Google
+  async function probeDomainIcon(targetDomain: string): Promise<{ body: ArrayBuffer; ct: string } | null> {
+    // ═══ 第一层 / 第二层：DuckDuckGo → Google Favicon ═══
+    const aggResult = await tryFetchDdgAndGoogle(targetDomain)
+    if (aggResult) return aggResult
+
+    // ═══ 第三层：解析 HTML <head> + manifest ═══
+    try {
+      const { response: htmlRes, finalUrl: htmlFinalUrl } = await fetchWithSafeRedirects(`https://${targetDomain}/`, {
+        selfHostname: reqUrl.hostname,
+        headers: { 'User-Agent': ua, 'Accept': 'text/html' },
+        timeoutMs: 5000,
+        maxRedirects: 3,
+      })
+      if (htmlRes.ok && (htmlRes.headers.get('Content-Type') || '').includes('text/html')) {
+        // 流式读取前 32KB
+        const reader = htmlRes.body?.getReader()
+        let html = ''
+        if (reader) {
+          const dec = new TextDecoder()
+          let bytes = 0
+          while (bytes < 32768) {
+            const { done, value } = await reader.read()
+            if (done) break
+            html += dec.decode(value, { stream: true })
+            bytes += value.byteLength
+            if (html.includes('</head>') || html.includes('</HEAD>')) break
+          }
+          reader.cancel().catch(() => {})
+        }
+
+        // 提取 <link rel="icon/shortcut icon/apple-touch-icon"> 的 href
+        const iconUrls: string[] = []
+        const re = /<link\s[^>]*?(?:rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'])[^>]*>/gi
+        let m: RegExpExecArray | null
+        while ((m = re.exec(html)) !== null) {
+          const href = m[1] || m[2]
+          if (href && !iconUrls.includes(href)) iconUrls.push(href)
+        }
+
+        // 并发获取解析出的图标 URL（最多取前 3 个）
+        if (iconUrls.length > 0) {
+          const iconResults = await Promise.allSettled(
+            iconUrls.slice(0, 3).map((u) => tryFetchImage(toAbsolute(u, htmlFinalUrl), { timeoutMs: 4000, minBytes: 101 }))
+          )
+          for (const r of iconResults) {
+            if (r.status === 'fulfilled' && r.value) return r.value
+          }
+        }
+
+        // manifest.json 图标
+        const mm = html.match(/<link\s[^>]*?(?:rel\s*=\s*["']manifest["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["']manifest["'])[^>]*>/i)
+        const manifestHref = mm?.[1] || mm?.[2]
+        const manifestUrl = manifestHref ? toAbsolute(manifestHref, htmlFinalUrl) : ''
+        if (manifestUrl) {
+          try {
+            const { response: mRes, finalUrl: manifestFinalUrl } = await fetchWithSafeRedirects(manifestUrl, {
+              selfHostname: reqUrl.hostname,
+              headers: { 'User-Agent': ua },
+              timeoutMs: 3000,
+              maxRedirects: 3,
+            })
+            if (mRes.ok) {
+              const mj = await mRes.json() as { icons?: Array<{ src: string; sizes?: string; type?: string }> }
+              if (mj.icons?.length) {
+                const sorted = [...mj.icons].sort((a, b) =>
+                  parseInt(b.sizes?.split('x')[0] || '0') - parseInt(a.sizes?.split('x')[0] || '0')
+                )
+                const mResults = await Promise.allSettled(
+                  sorted.slice(0, 2).map((i) => tryFetchImage(toAbsolute(i.src, manifestFinalUrl), { timeoutMs: 3000, minBytes: 101 }))
+                )
+                for (const r of mResults) {
+                  if (r.status === 'fulfilled' && r.value) return r.value
+                }
+              }
+            }
+          } catch { /* manifest 解析失败 */ }
+        }
+      }
+    } catch { /* HTML 解析失败 */ }
+
+    // ═══ 第四层：常见静态路径并发竞速 ═══
+    const paths = ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']
+    const pathResults = await Promise.allSettled(
+      paths.map((p) => tryFetchImage(`https://${targetDomain}${p}`, { timeoutMs: 4000, minBytes: 101 }))
+    )
+    for (const r of pathResults) {
+      if (r.status === 'fulfilled' && r.value) return r.value
+    }
+
+    // ═══ 第五层：安全父域名回退（仅查 DDG + Google，避免爬父站 HTML） ═══
+    const parent = getFallbackParentDomain(targetDomain)
+    if (parent && !isPrivateOrReservedHostname(parent) && parent !== selfHostLower) {
+      const parentResult = await tryFetchDdgAndGoogle(parent)
+      if (parentResult) return parentResult
+    }
+
+    return null
+  }
+
+  // ═══ 模式一：直接代理指定 URL（失败时若附带合法 domain 则回退域名探测） ═══
   if (directUrl) {
     try {
       assertSafePublicUrl(directUrl, reqUrl.hostname)
@@ -153,8 +301,14 @@ api.get('/icon', async (c) => {
       return c.text('Invalid URL', 400)
     }
 
-    const cache = caches.default
     const cacheKey = new Request(`https://icon-cache.internal/icon-url/${encodeURIComponent(directUrl)}`, { method: 'GET' })
+    const validFallbackDomain = (() => {
+      if (!domain) return ''
+      const lower = domain.toLowerCase()
+      return ICON_DOMAIN_REGEX.test(domain) && !isPrivateOrReservedHostname(lower) && lower !== selfHostLower
+        ? lower
+        : ''
+    })()
 
     // 检查缓存
     const cached = await cache.match(cacheKey)
@@ -164,50 +318,83 @@ api.get('/icon', async (c) => {
       return new Response(cached.body, { status: cached.status, headers: h })
     }
 
-    try {
-      const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      const { response: res } = await fetchWithSafeRedirects(directUrl, {
-        selfHostname: reqUrl.hostname,
-        headers: { 'User-Agent': ua },
-        timeoutMs: 5000,
-        maxRedirects: 3,
+    const directHit = await tryFetchImage(directUrl, { timeoutMs: 5000, minBytes: 1 })
+    if (directHit) {
+      const cacheControl = 'public, max-age=86400, s-maxage=604800'
+      const response = new Response(directHit.body, {
+        headers: {
+          'Content-Type': directHit.ct,
+          'Cache-Control': cacheControl,
+          'X-Cache': 'MISS',
+          'X-Icon-Source': 'direct-fetched',
+        },
       })
+      c.executionCtx.waitUntil(
+        cache.put(cacheKey, new Response(directHit.body, {
+          headers: {
+            'Content-Type': directHit.ct,
+            'Cache-Control': cacheControl,
+            'X-Icon-Source': 'direct-fetched',
+          },
+        }))
+      )
+      return response
+    }
 
-      if (res.ok) {
-        const ct = res.headers.get('Content-Type') || ''
-        if (ct.includes('image') || ct.includes('icon') || ct.includes('svg') || ct.includes('octet-stream')) {
-          const body = await res.arrayBuffer()
-          if (body.byteLength > 0 && body.byteLength <= 512 * 1024) {
-            const contentType = ct.includes('octet-stream') ? 'image/png' : ct
-            const cacheControl = 'public, max-age=86400, s-maxage=604800'
-            const response = new Response(body, {
+    // 自定义 URL 抓取失败时，若有合法书签域名则回退域名探测（24h TTL 保留原 URL 恢复机会）
+    if (validFallbackDomain) {
+      const domainCacheKey = new Request(`https://icon-cache.internal/icon/${validFallbackDomain}`, { method: 'GET' })
+      let fallbackHit: { body: ArrayBuffer; ct: string } | null = null
+      const cachedDomain = await cache.match(domainCacheKey)
+      if (cachedDomain && cachedDomain.headers.get('X-Icon-Source') === 'fetched') {
+        const cachedBody = await cachedDomain.arrayBuffer()
+        const cachedCt = cachedDomain.headers.get('Content-Type') || 'image/png'
+        if (cachedBody.byteLength > 0) {
+          fallbackHit = { body: cachedBody, ct: cachedCt }
+        }
+      } else {
+        fallbackHit = await probeDomainIcon(validFallbackDomain)
+        if (fallbackHit) {
+          c.executionCtx.waitUntil(
+            cache.put(domainCacheKey, new Response(fallbackHit.body, {
               headers: {
-                'Content-Type': contentType,
-                'Cache-Control': cacheControl,
-                'X-Cache': 'MISS',
-                'X-Icon-Source': 'direct-fetched',
+                'Content-Type': fallbackHit.ct,
+                'Cache-Control': 'public, max-age=86400, s-maxage=604800',
+                'X-Icon-Source': 'fetched',
               },
-            })
-            c.executionCtx.waitUntil(
-              cache.put(cacheKey, new Response(body, {
-                headers: {
-                  'Content-Type': contentType,
-                  'Cache-Control': cacheControl,
-                  'X-Icon-Source': 'direct-fetched',
-                },
-              }))
-            )
-            return response
-          }
+            }))
+          )
         }
       }
-    } catch { /* 抓取失败或超时，自动平滑降级，不抛出 502 */ }
+
+      if (fallbackHit) {
+        const fallbackCc = 'public, max-age=86400, s-maxage=86400'
+        const response = new Response(fallbackHit.body, {
+          headers: {
+            'Content-Type': fallbackHit.ct,
+            'Cache-Control': fallbackCc,
+            'X-Cache': 'MISS',
+            'X-Icon-Source': 'fallback-domain',
+          },
+        })
+        c.executionCtx.waitUntil(
+          cache.put(cacheKey, new Response(fallbackHit.body, {
+            headers: {
+              'Content-Type': fallbackHit.ct,
+              'Cache-Control': fallbackCc,
+              'X-Icon-Source': 'fallback-domain',
+            },
+          }))
+        )
+        return response
+      }
+    }
 
     // ── 模式一抓取失败优雅降级：生成首字母 SVG 并缓存 24 小时，彻底避免 502 错误和重复死链重试 ──
     const targetDomain = (() => {
       try { return new URL(directUrl).hostname } catch { return 'icon' }
     })()
-    const fallbackSvg = generateLetterSvg(targetDomain)
+    const fallbackSvg = buildLetterAvatarSvg(validFallbackDomain || targetDomain)
     const svgBody = new TextEncoder().encode(fallbackSvg).buffer as ArrayBuffer
     const fallbackResponse = new Response(svgBody, {
       headers: {
@@ -228,51 +415,11 @@ api.get('/icon', async (c) => {
   // ═══ 模式二：按域名自动探测图标 ═══
   if (!domain) return c.text('Missing domain or url parameter', 400)
   const domainLower = domain.toLowerCase()
-  if (!ICON_DOMAIN_REGEX.test(domain) || isPrivateOrReservedHostname(domainLower) || domainLower === reqUrl.hostname.toLowerCase()) {
+  if (!ICON_DOMAIN_REGEX.test(domain) || isPrivateOrReservedHostname(domainLower) || domainLower === selfHostLower) {
     return c.text('Invalid domain format', 400)
   }
 
   const cacheKey = new Request(`https://icon-cache.internal/icon/${domainLower}`, { method: 'GET' })
-  const cache = caches.default
-
-  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-
-  // 安全读取 body（限 512KB）
-  async function safeBody(res: Response): Promise<ArrayBuffer | null> {
-    const cl = res.headers.get('Content-Length')
-    if (cl && parseInt(cl) > 512 * 1024) return null
-    const b = await res.arrayBuffer()
-    return b.byteLength > 100 && b.byteLength <= 512 * 1024 ? b : null
-  }
-
-  // 解析相对 URL
-  function toAbsolute(raw: string, baseUrl: string): string {
-    try {
-      const resolved = new URL(raw, baseUrl)
-      return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.toString() : ''
-    } catch {
-      return ''
-    }
-  }
-
-  // 尝试获取图标的通用逻辑，返回 { body, ct } 或 null
-  async function tryFetchIcon(url: string, ms = 4000): Promise<{ body: ArrayBuffer; ct: string } | null> {
-    if (!url) return null
-    try {
-      const { response: res } = await fetchWithSafeRedirects(url, {
-        selfHostname: reqUrl.hostname,
-        headers: { 'User-Agent': ua },
-        timeoutMs: ms,
-        maxRedirects: 3,
-      })
-      if (!res.ok) return null
-      const ct = res.headers.get('Content-Type') || ''
-      if (!(ct.includes('image') || ct.includes('icon') || ct.includes('svg') || ct.includes('octet-stream'))) return null
-      const body = await safeBody(res)
-      if (!body) return null
-      return { body, ct: ct.includes('octet-stream') ? 'image/png' : ct }
-    } catch { return null }
-  }
 
   try {
     // 0. 边缘缓存命中
@@ -283,133 +430,16 @@ api.get('/icon', async (c) => {
       return new Response(cached.body, { status: cached.status, headers: h })
     }
 
-    let iconBody: ArrayBuffer | null = null
-    let contentType = 'image/png'
+    const hit = await probeDomainIcon(domainLower)
+    let iconBody: ArrayBuffer
+    let contentType: string
     let isGenerated = false
 
-    // ═══ 第一层：DuckDuckGo 图标服务 ═══
-    try {
-      const { response: res } = await fetchWithSafeRedirects(`https://icons.duckduckgo.com/ip3/${domainLower}.ico`, {
-        selfHostname: reqUrl.hostname,
-        headers: { 'User-Agent': ua },
-        timeoutMs: 5000,
-        maxRedirects: 3,
-      })
-      if (res.ok) {
-        const body = await safeBody(res)
-        if (body) {
-          iconBody = body
-          contentType = res.headers.get('Content-Type') || 'image/x-icon'
-        }
-      }
-    } catch { /* DuckDuckGo 不可达，继续降级 */ }
-
-    // ═══ 第二层：解析 HTML <head> + manifest ═══
-    if (!iconBody) {
-      try {
-        const { response: htmlRes, finalUrl: htmlFinalUrl } = await fetchWithSafeRedirects(`https://${domainLower}/`, {
-          selfHostname: reqUrl.hostname,
-          headers: { 'User-Agent': ua, 'Accept': 'text/html' },
-          timeoutMs: 5000,
-          maxRedirects: 3,
-        })
-        if (htmlRes.ok && (htmlRes.headers.get('Content-Type') || '').includes('text/html')) {
-          // 流式读取前 32KB
-          const reader = htmlRes.body?.getReader()
-          let html = ''
-          if (reader) {
-            const dec = new TextDecoder()
-            let bytes = 0
-            while (bytes < 32768) {
-              const { done, value } = await reader.read()
-              if (done) break
-              html += dec.decode(value, { stream: true })
-              bytes += value.byteLength
-              if (html.includes('</head>') || html.includes('</HEAD>')) break
-            }
-            reader.cancel().catch(() => {})
-          }
-
-          // 提取 <link rel="icon/shortcut icon/apple-touch-icon"> 的 href
-          const iconUrls: string[] = []
-          const re = /<link\s[^>]*?(?:rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'])[^>]*>/gi
-          let m: RegExpExecArray | null
-          while ((m = re.exec(html)) !== null) {
-            const href = m[1] || m[2]
-            if (href && !iconUrls.includes(href)) iconUrls.push(href)
-          }
-
-          // 并发获取解析出的图标 URL（最多取前 3 个）
-          if (iconUrls.length > 0) {
-            const iconResults = await Promise.allSettled(
-              iconUrls.slice(0, 3).map(u => tryFetchIcon(toAbsolute(u, htmlFinalUrl), 4000))
-            )
-            for (const r of iconResults) {
-              if (r.status === 'fulfilled' && r.value) {
-                iconBody = r.value.body
-                contentType = r.value.ct
-                break
-              }
-            }
-          }
-
-          // manifest.json 图标
-          if (!iconBody) {
-            const mm = html.match(/<link\s[^>]*?(?:rel\s*=\s*["']manifest["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["']manifest["'])[^>]*>/i)
-            const manifestHref = mm?.[1] || mm?.[2]
-            const manifestUrl = manifestHref ? toAbsolute(manifestHref, htmlFinalUrl) : ''
-            if (manifestUrl) {
-              try {
-                const { response: mRes, finalUrl: manifestFinalUrl } = await fetchWithSafeRedirects(manifestUrl, {
-                  selfHostname: reqUrl.hostname,
-                  headers: { 'User-Agent': ua },
-                  timeoutMs: 3000,
-                  maxRedirects: 3,
-                })
-                if (mRes.ok) {
-                  const mj = await mRes.json() as { icons?: Array<{ src: string; sizes?: string; type?: string }> }
-                  if (mj.icons?.length) {
-                    const sorted = [...mj.icons].sort((a, b) =>
-                      parseInt(b.sizes?.split('x')[0] || '0') - parseInt(a.sizes?.split('x')[0] || '0')
-                    )
-                    // 并发取前 2 个尺寸最大的
-                    const mResults = await Promise.allSettled(
-                      sorted.slice(0, 2).map(i => tryFetchIcon(toAbsolute(i.src, manifestFinalUrl), 3000))
-                    )
-                    for (const r of mResults) {
-                      if (r.status === 'fulfilled' && r.value) {
-                        iconBody = r.value.body
-                        contentType = r.value.ct
-                        break
-                      }
-                    }
-                  }
-                }
-              } catch { /* manifest 解析失败 */ }
-            }
-          }
-        }
-      } catch { /* HTML 解析失败 */ }
-    }
-
-    // ═══ 第三层：常见静态路径并发竞速 ═══
-    if (!iconBody) {
-      const paths = ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']
-      const pathResults = await Promise.allSettled(
-        paths.map(p => tryFetchIcon(`https://${domainLower}${p}`, 4000))
-      )
-      for (const r of pathResults) {
-        if (r.status === 'fulfilled' && r.value) {
-          iconBody = r.value.body
-          contentType = r.value.ct
-          break
-        }
-      }
-    }
-
-    // ═══ 兜底：首字母 SVG ═══
-    if (!iconBody) {
-      const svg = generateLetterSvg(domainLower)
+    if (hit) {
+      iconBody = hit.body
+      contentType = hit.ct
+    } else {
+      const svg = buildLetterAvatarSvg(domainLower)
       iconBody = new TextEncoder().encode(svg).buffer as ArrayBuffer
       contentType = 'image/svg+xml'
       isGenerated = true
@@ -440,7 +470,7 @@ api.get('/icon', async (c) => {
     )
     return response
   } catch {
-    const svg = generateLetterSvg(domainLower || 'icon')
+    const svg = buildLetterAvatarSvg(domainLower || 'icon')
     return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' } })
   }
 })
