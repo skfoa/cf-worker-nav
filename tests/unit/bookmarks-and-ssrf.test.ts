@@ -109,6 +109,153 @@ describe('SSRF protection & HTML metadata extraction', () => {
     expect(ok.description).toBe('Loaded')
     expect(ok.icon).toBe('https://final.example.com/icon.svg')
   })
+
+  it('handles apostrophes, named entities, unquoted/reversed icon links, SVG preference, and junk/svg titles', () => {
+    const html = `
+      <html><head>
+        <meta name=description content="World's best tool &mdash; fast&nbsp;and&nbsp;safe">
+        <meta property="og:title" content="登录 &mdash; 首页">
+        <link rel="icon" href="data:image/svg+xml,<svg/>">
+        <link rel="shortcut icon" href=/mail/favicon.ico type=image/x-icon>
+        <link rel="icon shortcut" href="/small.png" sizes="16x16">
+        <link rel="alternate icon" href="/logo.svg" type="image/svg+xml">
+      </head></html>
+    `
+    const meta = extractHtmlMetadata(html, 'https://outlook.live.com/mail/')
+    expect(meta.title).toBe('登录 — 首页')
+    expect(meta.description).toBe("World's best tool — fast and safe")
+    expect(meta.icon).toBe('https://outlook.live.com/logo.svg')
+
+    const unquotedIco = extractHtmlMetadata(
+      '<head><link rel="shortcut icon" href=/mail/favicon.ico type=image/x-icon></head>',
+      'https://outlook.live.com/mail/'
+    )
+    expect(unquotedIco.icon).toBe('https://outlook.live.com/mail/favicon.ico')
+
+    const reversedRel = extractHtmlMetadata(
+      '<head><link rel="icon shortcut" href="/v.ico"></head>',
+      'https://vercel.com/'
+    )
+    expect(reversedRel.icon).toBe('https://vercel.com/v.ico')
+
+    const dataThenPng = extractHtmlMetadata(
+      '<head><link rel="icon" href="data:image/svg+xml,<svg/>"><link rel="icon" href="/real.png"></head>',
+      'https://example.com/'
+    )
+    expect(dataThenPng.icon).toBe('https://example.com/real.png')
+
+    const svgTitle = extractHtmlMetadata('<body><svg><title>Close Icon</title></svg></body>', 'https://example.com/')
+    expect(svgTitle.title).toBe('')
+
+    expect(extractHtmlMetadata('<head><title>Redirecting...</title></head>', 'https://omofun.link/').title).toBe('')
+    expect(extractHtmlMetadata('<head><title>Just a moment...</title></head>', 'https://sora.example.com/').title).toBe('')
+  })
+
+  it('reads streaming titles after </head>, follows 4-hop redirects, falls back from subpath to root, and explains HTTP 520', async () => {
+    // 1. Next.js 流式页：</head> 在第一块，真实 <title> 在后续块
+    const enc = new TextEncoder()
+    globalThis.fetch = (async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode('<html><head><meta charset="utf-8"></head><body>'))
+          controller.enqueue(enc.encode('<div>shell</div><title>GroqCloud</title></body></html>'))
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    }) as typeof fetch
+    const streamMeta = await fetchUrlMetadata('https://console.groq.com/', '123.pixel5.de5.net')
+    expect(streamMeta.title).toBe('GroqCloud')
+
+    // 2. 4 跳安全重定向（超过原有 maxRedirects=3）
+    const chain = [
+      'https://hop0.example.com/',
+      'https://hop1.example.com/',
+      'https://hop2.example.com/',
+      'https://hop3.example.com/',
+      'https://hop4.example.com/done',
+    ]
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const idx = chain.indexOf(u)
+      if (idx >= 0 && idx < chain.length - 1) {
+        return new Response(null, { status: 302, headers: { Location: chain[idx + 1] } })
+      }
+      return new Response('<html><head><title>Hopped OK</title></head></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    }) as typeof fetch
+    const hopMeta = await fetchUrlMetadata(chain[0], '123.pixel5.de5.net')
+    expect(hopMeta.title).toBe('Hopped OK')
+
+    // 3. 子路径返回 520 或跨域跳登录页时，自动回退抓同域根目录 /
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (u === 'https://app.example.com/dashboard') {
+        return new Response('error', { status: 520 })
+      }
+      if (u === 'https://app.example.com/') {
+        return new Response(
+          '<html><head><title>App Home</title><meta name="description" content="Official home"></head></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html' } }
+        )
+      }
+      throw new Error('unexpected: ' + u)
+    }) as typeof fetch
+    const fallback520 = await fetchUrlMetadata('https://app.example.com/dashboard', '123.pixel5.de5.net')
+    expect(fallback520.title).toBe('App Home')
+    expect(fallback520.description).toBe('Official home')
+    expect(fallback520.warning).toBeUndefined()
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (u === 'https://studio.example.com/prompts/new_chat') {
+        return new Response(null, { status: 302, headers: { Location: 'https://accounts.other.com/v3/signin' } })
+      }
+      if (u === 'https://accounts.other.com/v3/signin') {
+        return new Response('<html><head><title>Sign in - Accounts</title></head></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      }
+      if (u === 'https://studio.example.com/') {
+        return new Response('<html><head><title>Studio Home</title></head></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      }
+      throw new Error('unexpected: ' + u)
+    }) as typeof fetch
+    const authFallback = await fetchUrlMetadata('https://studio.example.com/prompts/new_chat', '123.pixel5.de5.net')
+    expect(authFallback.title).toBe('Studio Home')
+
+    // 4. 中文登录墙标题（不依赖 ASCII \b）触发根目录回退，且根目录无标题时保留原标题
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (u === 'https://cn.example.com/user') {
+        return new Response('<html><head><title>登录 &mdash; 站点</title></head></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+      }
+      if (u === 'https://cn.example.com/') {
+        return new Response('<html><head><title>正式站点首页</title></head></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        })
+      }
+      throw new Error('unexpected: ' + u)
+    }) as typeof fetch
+    const cnLoginFallback = await fetchUrlMetadata('https://cn.example.com/user', '123.pixel5.de5.net')
+    expect(cnLoginFallback.title).toBe('正式站点首页')
+
+    // 5. 根目录本身返回 520 时返回清晰中文提示
+    globalThis.fetch = (async () => new Response('cf 520', { status: 520 })) as typeof fetch
+    const root520 = await fetchUrlMetadata('https://hiden.example.com/', '123.pixel5.de5.net')
+    expect(root520.warning).toContain('源站连接或证书握手异常')
+    expect(root520.warning).toContain('520')
+  })
 })
 
 describe('Bookmark import chunking & HTML parser', () => {

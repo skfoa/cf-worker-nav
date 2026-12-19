@@ -15,7 +15,7 @@ import {
 import { requireAuth, requireRoot, getCookieSecret } from '../middleware/auth'
 import { signSession } from '../utils/session'
 import { safeCompare } from '../utils/security'
-import { assertSafePublicUrl, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname } from '../utils/ssrf'
+import { assertSafePublicUrl, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname, UnsafeUrlError } from '../utils/ssrf'
 import { buildLetterAvatarSvg, ICON_DOMAIN_REGEX } from '../shared/icon'
 import { getFallbackParentDomain, isGoogleDefaultGlobe, sniffImageContentType } from '../utils/icon'
 
@@ -673,8 +673,15 @@ api.post('/link/batch', requireAuth, requireRoot, zValidator('json', LinkBatchSc
 api.post('/link/meta', requireAuth, requireRoot, zValidator('json', LinkMetaSchema), async (c) => {
   const { url } = c.req.valid('json')
   const selfHostname = new URL(c.req.url).hostname
-  const meta = await fetchUrlMetadata(url, selfHostname)
-  return c.json({ success: true, ...meta })
+  try {
+    const meta = await fetchUrlMetadata(url, selfHostname)
+    return c.json({ success: true, ...meta })
+  } catch (e: unknown) {
+    if (e instanceof UnsafeUrlError) {
+      return c.json({ error: e.message, success: false }, 400)
+    }
+    throw e
+  }
 })
 
 // ==========================================

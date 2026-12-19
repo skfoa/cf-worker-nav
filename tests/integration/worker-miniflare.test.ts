@@ -276,7 +276,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
         headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
         body: JSON.stringify({ url: badUrl }),
       })
-      expect(res.status).toBe(500)
+      expect(res.status).toBe(400)
     }
 
     // 正常公网 HTML 抓取（含相对 icon 路径和无效实体）

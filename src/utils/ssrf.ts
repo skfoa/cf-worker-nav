@@ -74,24 +74,31 @@ export function isPrivateOrReservedHostname(rawHostname: string): boolean {
   return false
 }
 
+export class UnsafeUrlError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsafeUrlError'
+  }
+}
+
 export function assertSafePublicUrl(rawUrl: string, selfHostname?: string): URL {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
   } catch {
-    throw new Error('URL 格式不正确')
+    throw new UnsafeUrlError('URL 格式不正确')
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('仅支持 http/https 协议')
+    throw new UnsafeUrlError('仅支持 http/https 协议')
   }
   if (parsed.username || parsed.password) {
-    throw new Error('URL 不允许携带认证凭据')
+    throw new UnsafeUrlError('URL 不允许携带认证凭据')
   }
   if (isPrivateOrReservedHostname(parsed.hostname)) {
-    throw new Error('不允许访问内网或保留地址')
+    throw new UnsafeUrlError('不允许访问内网或保留地址')
   }
   if (selfHostname && parsed.hostname.toLowerCase() === selfHostname.toLowerCase()) {
-    throw new Error('不允许抓取本站自身地址')
+    throw new UnsafeUrlError('不允许抓取本站自身地址')
   }
   return parsed
 }
@@ -136,15 +143,50 @@ function safeFromCodePoint(cp: number): string {
   return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  mdash: '—',
+  ndash: '–',
+  middot: '·',
+  hellip: '…',
+  bull: '•',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  laquo: '«',
+  raquo: '»',
+  times: '×',
+  divide: '÷',
+  plusmn: '±',
+  deg: '°',
+  euro: '€',
+  pound: '£',
+  yen: '¥',
+  sect: '§',
+  para: '¶',
+  larr: '←',
+  rarr: '→',
+  uarr: '↑',
+  darr: '↓',
+}
+
 function decodeHtmlEntities(str: string): string {
   return str
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => safeFromCodePoint(parseInt(dec, 10)))
+    .replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (match, hex, dec, name) => {
+      if (hex) return safeFromCodePoint(parseInt(hex, 16))
+      if (dec) return safeFromCodePoint(parseInt(dec, 10))
+      const mapped = NAMED_HTML_ENTITIES[String(name).toLowerCase()]
+      return mapped !== undefined ? mapped : match
+    })
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -169,93 +211,218 @@ function decodeHtmlBytes(bytes: Uint8Array, contentType: string): string {
   }
 }
 
-function extractMetaContent(html: string, keyName: string): string {
-  const escaped = keyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re1 = new RegExp(
-    `<meta\\s[^>]*?(?:name|property)\\s*=\\s*["']${escaped}["'][^>]*?content\\s*=\\s*["']([^"']*)["'][^>]*>`,
-    'i'
-  )
-  const re2 = new RegExp(
-    `<meta\\s[^>]*?content\\s*=\\s*["']([^"']*)["'][^>]*?(?:name|property)\\s*=\\s*["']${escaped}["'][^>]*>`,
-    'i'
-  )
-  const m = html.match(re1) || html.match(re2)
-  return m?.[1] ? decodeHtmlEntities(m[1]) : ''
+function parseTagAttrs(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {}
+  const body = tag.replace(/^<[a-zA-Z0-9:-]+/, '').replace(/\/?\s*>$/, '')
+  const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  let m: RegExpExecArray | null
+  while ((m = attrRe.exec(body)) !== null) {
+    const key = m[1].toLowerCase()
+    const rawVal = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4] !== undefined ? m[4] : ''
+    if (!(key in attrs)) {
+      attrs[key] = decodeHtmlEntities(rawVal)
+    }
+  }
+  return attrs
+}
+
+function isJunkMetaTitle(raw: string): boolean {
+  const clean = raw.trim()
+  if (!clean) return true
+  return /^(?:just a moment\.{0,3}|attention required!?.*|checking your browser.*|please wait\.{0,3}|redirecting\.{0,3}|loading\.{0,3}|access denied|403 forbidden|404 not found|500 internal server error|502 bad gateway|503 service unavailable|504 gateway timeout|server error(?:\s*[-|·—].*)?|security verification(?:\s*[-|·—].*)?|ddos-guard|one more step|请稍候\.{0,3}|正在跳转\.{0,3}|安全验证.*)$/i.test(clean)
+}
+
+function scoreIconCandidate(attrs: Record<string, string>, relTokens: string[], resolved: URL): number {
+  const type = (attrs.type || '').toLowerCase()
+  const pathLower = resolved.pathname.toLowerCase()
+  let score = 30
+  if (type.includes('svg') || pathLower.endsWith('.svg')) {
+    score = 100
+  } else if (relTokens.includes('apple-touch-icon') || relTokens.includes('apple-touch-icon-precomposed')) {
+    score = 60
+  } else if (type.includes('png') || type.includes('webp') || /\.(?:png|webp)$/i.test(pathLower)) {
+    score = 50
+  }
+
+  const sizes = (attrs.sizes || '').toLowerCase()
+  if (sizes.includes('any')) {
+    score += 40
+  } else {
+    let maxW = 0
+    const sizeRe = /(\d+)x\d+/gi
+    let sm: RegExpExecArray | null
+    while ((sm = sizeRe.exec(sizes)) !== null) {
+      const w = parseInt(sm[1], 10)
+      if (w > maxW) maxW = w
+    }
+    if (maxW >= 64) score += 35
+    else if (maxW >= 32) score += 20
+    else if (maxW > 0) score += 5
+  }
+
+  if ((attrs.media || '').toLowerCase().includes('dark')) {
+    score -= 10
+  }
+  return score
 }
 
 export function extractHtmlMetadata(
   html: string,
   baseUrl: string
 ): { title: string; description: string; icon: string } {
-  const ogTitle = extractMetaContent(html, 'og:title')
-  const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-  const titleTag = titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1]) : ''
-  const title = (ogTitle || titleTag).slice(0, 200)
+  const cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
 
-  const description = (
-    extractMetaContent(html, 'description') || extractMetaContent(html, 'og:description')
-  ).slice(0, 500)
-
-  const iconMatch = html.match(
-    /<link\s[^>]*?(?:rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'])[^>]*>/i
-  )
-  const rawIconHref = (iconMatch?.[1] || iconMatch?.[2] || '').trim()
-  let icon = ''
-  if (rawIconHref) {
-    try {
-      const resolved = new URL(rawIconHref, baseUrl)
-      if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-        icon = resolved.toString().slice(0, 500)
-      }
-    } catch {
-      icon = ''
+  const metaValues = new Map<string, string>()
+  const metaTagRe = /<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+  let mm: RegExpExecArray | null
+  while ((mm = metaTagRe.exec(cleaned)) !== null) {
+    const attrs = parseTagAttrs(mm[0])
+    const key = (attrs.property || attrs.name || '').toLowerCase()
+    const content = attrs.content || ''
+    if (key && content && !metaValues.has(key)) {
+      metaValues.set(key, content)
     }
   }
 
-  return { title, description, icon }
+  const titleTagMatch = cleaned.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)
+  const titleTag = titleTagMatch?.[1] ? decodeHtmlEntities(titleTagMatch[1]) : ''
+
+  const title = (
+    [metaValues.get('og:title') || '', titleTag, metaValues.get('twitter:title') || '']
+      .find((cand) => cand && !isJunkMetaTitle(cand)) || ''
+  ).slice(0, 200)
+
+  const description = (
+    [
+      metaValues.get('description') || '',
+      metaValues.get('og:description') || '',
+      metaValues.get('twitter:description') || '',
+    ].find((cand) => cand && !isJunkMetaTitle(cand)) || ''
+  ).slice(0, 500)
+
+  let bestIcon = ''
+  let bestScore = -Infinity
+  const linkTagRe = /<link\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+  let lm: RegExpExecArray | null
+  while ((lm = linkTagRe.exec(cleaned)) !== null) {
+    const attrs = parseTagAttrs(lm[0])
+    const relTokens = (attrs.rel || '').toLowerCase().split(/\s+/).filter(Boolean)
+    const isIconRel =
+      relTokens.includes('icon') ||
+      relTokens.includes('apple-touch-icon') ||
+      relTokens.includes('apple-touch-icon-precomposed')
+    if (!isIconRel || !attrs.href) continue
+    try {
+      const resolved = new URL(attrs.href, baseUrl)
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue
+      const urlStr = resolved.toString()
+      if (urlStr.length > 500) continue
+      const score = scoreIconCandidate(attrs, relTokens, resolved)
+      if (score > bestScore) {
+        bestScore = score
+        bestIcon = urlStr
+      }
+    } catch {
+      /* ignore invalid icon href */
+    }
+  }
+
+  return { title, description, icon: bestIcon }
 }
 
-export async function fetchUrlMetadata(
-  rawUrl: string,
-  selfHostname?: string
-): Promise<{ title: string; description: string; icon: string; warning?: string }> {
-  assertSafePublicUrl(rawUrl, selfHostname)
+function formatHttpMetaWarning(status: number): string {
+  if (status === 403 || status === 503) {
+    return `目标站点触发了防火墙或访问拦截（HTTP ${status}），无法自动识别，请手动填写`
+  }
+  if (status >= 520 && status <= 530) {
+    return `目标站点源站连接或证书握手异常（HTTP ${status}），无法自动识别，请手动填写`
+  }
+  if (status >= 500) {
+    return `目标站点服务端异常（HTTP ${status}），暂时无法自动识别，请手动填写`
+  }
+  return `目标站点返回 HTTP ${status}，请手动填写`
+}
 
+type SinglePageMetaResult = {
+  ok: boolean
+  title: string
+  description: string
+  icon: string
+  warning?: string
+  redirectedToAuth: boolean
+}
+
+async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Promise<SinglePageMetaResult> {
+  const targetParsed = new URL(targetUrl)
   try {
-    const { response, finalUrl } = await fetchWithSafeRedirects(rawUrl, {
+    const { response, finalUrl } = await fetchWithSafeRedirects(targetUrl, {
       selfHostname,
       headers: {
         'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
-      timeoutMs: 5000,
-      maxRedirects: 3,
+      timeoutMs: 6000,
+      maxRedirects: 6,
     })
 
     if (!response.ok) {
-      return { title: '', description: '', icon: '', warning: `目标站点返回 HTTP ${response.status}，请手动填写` }
+      response.body?.cancel().catch(() => {})
+      return {
+        ok: false,
+        title: '',
+        description: '',
+        icon: '',
+        warning: formatHttpMetaWarning(response.status),
+        redirectedToAuth: false,
+      }
     }
 
     const ct = response.headers.get('Content-Type') || ''
     if (!ct.includes('text/html') && !ct.includes('application/xhtml+xml')) {
-      return { title: '', description: '', icon: '', warning: '目标地址不是 HTML 网页，请手动填写' }
+      response.body?.cancel().catch(() => {})
+      return {
+        ok: false,
+        title: '',
+        description: '',
+        icon: '',
+        warning: '目标地址不是 HTML 网页，请手动填写',
+        redirectedToAuth: false,
+      }
     }
 
     const reader = response.body?.getReader()
     const chunks: Uint8Array[] = []
     let totalBytes = 0
-    const MAX_BYTES = 64 * 1024
+    const MAX_BYTES = 256 * 1024
+    let seenHeadEnd = false
+    let tail = ''
+    let latinAccum = ''
 
     if (reader) {
+      const latinDec = new TextDecoder('latin1')
       while (totalBytes < MAX_BYTES) {
         const { done, value } = await reader.read()
         if (done || !value) break
         const slice = totalBytes + value.byteLength > MAX_BYTES ? value.subarray(0, MAX_BYTES - totalBytes) : value
         chunks.push(slice)
         totalBytes += slice.byteLength
-        const probe = new TextDecoder('latin1').decode(slice)
-        if (/<\/head>/i.test(probe)) break
+        const probe = latinDec.decode(slice)
+        latinAccum += probe
+        if (!seenHeadEnd && /<\/head>/i.test(tail + probe)) {
+          seenHeadEnd = true
+        }
+        tail = probe.slice(-16)
+        if (seenHeadEnd) {
+          const withoutSvg = latinAccum.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+          const hasTitleSignal =
+            /<title\b[^>]*>\s*[^<\s][\s\S]*?<\/title>/i.test(withoutSvg) ||
+            /property\s*=\s*["']?og:title/i.test(withoutSvg)
+          if (hasTitleSignal) break
+        }
       }
       reader.cancel().catch(() => {})
     }
@@ -269,14 +436,69 @@ export async function fetchUrlMetadata(
 
     const html = decodeHtmlBytes(merged, ct)
     const meta = extractHtmlMetadata(html, finalUrl)
+    const finalParsed = new URL(finalUrl)
+    const redirectedToAuth =
+      finalParsed.hostname.toLowerCase() !== targetParsed.hostname.toLowerCase() &&
+      (/^(?:accounts|login|auth|sso|signin)\./i.test(finalParsed.hostname) ||
+        /\/(?:login|signin|sign-in|auth)\b/i.test(finalParsed.pathname))
+
     if (!meta.title && !meta.description && !meta.icon) {
-      return { ...meta, warning: '未能从网页提取到元数据，请手动填写' }
+      return {
+        ok: true,
+        ...meta,
+        warning: '未能从网页提取到元数据，请手动填写',
+        redirectedToAuth,
+      }
     }
-    return meta
+    return { ok: true, ...meta, redirectedToAuth }
   } catch (e: unknown) {
-    if (e instanceof Error && (e.message.includes('内网') || e.message.includes('本站') || e.message.includes('仅支持') || e.message.includes('凭据'))) {
+    if (e instanceof UnsafeUrlError) {
       throw e
     }
-    return { title: '', description: '', icon: '', warning: '抓取目标网页超时或被拦截，请手动填写' }
+    return {
+      ok: false,
+      title: '',
+      description: '',
+      icon: '',
+      warning: '抓取目标网页超时或被拦截，请手动填写',
+      redirectedToAuth: false,
+    }
+  }
+}
+
+export async function fetchUrlMetadata(
+  rawUrl: string,
+  selfHostname?: string
+): Promise<{ title: string; description: string; icon: string; warning?: string }> {
+  const parsedInput = assertSafePublicUrl(rawUrl, selfHostname)
+  const primary = await fetchSinglePageMeta(parsedInput.toString(), selfHostname)
+
+  const isSubpath = parsedInput.pathname !== '/' || parsedInput.search !== ''
+  const isLoginWallTitle = /^(?:(?:sign\s*in|log\s*in)\b|登录(?=$|[\s\-|·—–:：]))/i.test(primary.title)
+  if (isSubpath && (!primary.ok || !primary.title || primary.redirectedToAuth || isLoginWallTitle)) {
+    const rootRes = await fetchSinglePageMeta(parsedInput.origin + '/', selfHostname)
+    const title = primary.redirectedToAuth
+      ? rootRes.title
+      : isLoginWallTitle
+        ? (rootRes.title || primary.title)
+        : (primary.title || rootRes.title)
+    const description = (!primary.redirectedToAuth && primary.description) || rootRes.description
+    const icon = (!primary.redirectedToAuth && primary.icon) || rootRes.icon
+    if (title || description || icon) {
+      return { title, description, icon }
+    }
+    return {
+      title: '',
+      description: '',
+      icon: '',
+      warning: primary.warning || rootRes.warning || '未能从网页提取到元数据，请手动填写',
+    }
+  }
+
+  return {
+    title: primary.title,
+    description: primary.description,
+    icon: primary.icon,
+    ...(primary.warning ? { warning: primary.warning } : {}),
   }
 }
