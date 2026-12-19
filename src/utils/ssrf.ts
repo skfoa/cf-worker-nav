@@ -354,6 +354,16 @@ type SinglePageMetaResult = {
   redirectedToAuth: boolean
 }
 
+function mergeChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
+  const merged = new Uint8Array(totalBytes)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return merged
+}
+
 async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Promise<SinglePageMetaResult> {
   const targetParsed = new URL(targetUrl)
   try {
@@ -365,7 +375,7 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
-      timeoutMs: 6000,
+      timeoutMs: 8000,
       maxRedirects: 6,
     })
 
@@ -397,13 +407,15 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
     const reader = response.body?.getReader()
     const chunks: Uint8Array[] = []
     let totalBytes = 0
-    const MAX_BYTES = 256 * 1024
+    const MAX_BYTES = 1536 * 1024
     let seenHeadEnd = false
     let tail = ''
-    let latinAccum = ''
+    let titleCheckCount = 0
+    let lastMerged: Uint8Array | null = null
+    let lastMergedBytes = 0
+    const latinDec = new TextDecoder('latin1')
 
     if (reader) {
-      const latinDec = new TextDecoder('latin1')
       while (totalBytes < MAX_BYTES) {
         const { done, value } = await reader.read()
         if (done || !value) break
@@ -411,13 +423,20 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
         chunks.push(slice)
         totalBytes += slice.byteLength
         const probe = latinDec.decode(slice)
-        latinAccum += probe
-        if (!seenHeadEnd && /<\/head>/i.test(tail + probe)) {
+        const window = tail + probe
+        tail = probe.slice(-32)
+        const justSawHeadEnd = !seenHeadEnd && /<\/head>/i.test(window)
+        if (justSawHeadEnd) {
           seenHeadEnd = true
         }
-        tail = probe.slice(-16)
-        if (seenHeadEnd) {
-          const withoutSvg = latinAccum.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+        const shouldCheckTitle =
+          titleCheckCount < 5 &&
+          (justSawHeadEnd || (seenHeadEnd && (/<\/title>/i.test(window) || /og:title/i.test(window))))
+        if (shouldCheckTitle) {
+          titleCheckCount++
+          lastMerged = mergeChunks(chunks, totalBytes)
+          lastMergedBytes = totalBytes
+          const withoutSvg = latinDec.decode(lastMerged).replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
           const hasTitleSignal =
             /<title\b[^>]*>\s*[^<\s][\s\S]*?<\/title>/i.test(withoutSvg) ||
             /property\s*=\s*["']?og:title/i.test(withoutSvg)
@@ -427,12 +446,7 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
       reader.cancel().catch(() => {})
     }
 
-    const merged = new Uint8Array(totalBytes)
-    let offset = 0
-    for (const c of chunks) {
-      merged.set(c, offset)
-      offset += c.byteLength
-    }
+    const merged = lastMerged && lastMergedBytes === totalBytes ? lastMerged : mergeChunks(chunks, totalBytes)
 
     const html = decodeHtmlBytes(merged, ct)
     const meta = extractHtmlMetadata(html, finalUrl)

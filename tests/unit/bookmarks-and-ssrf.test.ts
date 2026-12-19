@@ -255,6 +255,42 @@ describe('SSRF protection & HTML metadata extraction', () => {
     const root520 = await fetchUrlMetadata('https://hiden.example.com/', '123.pixel5.de5.net')
     expect(root520.warning).toContain('源站连接或证书握手异常')
     expect(root520.warning).toContain('520')
+
+    // 6. 超大 <head>（~950KB 内联 style 后才出现 <title> 与 </head>）提取成功且提前中止读取尾部 <body>
+    const styleChunk = enc.encode('<style>' + 'a{color:red}'.repeat(4000) + '</style>') // ~48KB/chunk
+    const styleChunksCount = 20 // ~960KB
+    const headEndChunk = enc.encode('<title>Gmail</title></head><body>')
+    const bodyChunk = enc.encode('<div>' + 'x'.repeat(50000) + '</div>') // ~50KB * 4 = 200KB
+    let pulledTrailingBodyChunks = 0
+    let canceled = false
+    let chunkIndex = 0
+    globalThis.fetch = (async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunkIndex === 0) {
+            controller.enqueue(enc.encode('<html><head>'))
+          } else if (chunkIndex <= styleChunksCount) {
+            controller.enqueue(styleChunk)
+          } else if (chunkIndex === styleChunksCount + 1) {
+            controller.enqueue(headEndChunk)
+          } else if (chunkIndex <= styleChunksCount + 5) {
+            pulledTrailingBodyChunks++
+            controller.enqueue(bodyChunk)
+          } else {
+            controller.close()
+          }
+          chunkIndex++
+        },
+        cancel() {
+          canceled = true
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    }) as typeof fetch
+    const bigHeadMeta = await fetchUrlMetadata('https://bighead.example.com/', '123.pixel5.de5.net')
+    expect(bigHeadMeta.title).toBe('Gmail')
+    expect(canceled).toBe(true)
+    expect(pulledTrailingBodyChunks).toBeLessThan(4)
   })
 })
 
