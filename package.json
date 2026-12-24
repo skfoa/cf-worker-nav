@@ -8,6 +8,7 @@
     "dev": "npm run build:css && npm run build:js && wrangler dev",
     "build:css": "npx @tailwindcss/cli -i styles/app.css -o public/output.css --minify && node scripts/gen-asset-manifest.mjs",
     "build:js": "npx esbuild src/client/main.ts --bundle --minify --target=es2020 --format=iife --outfile=public/client.min.js && node scripts/gen-asset-manifest.mjs",
+    "build:pages": "npm run build:css && npm run build:js && node scripts/build-pages.mjs",
     "deploy": "npm run build:css && npm run build:js && wrangler deploy",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run"
