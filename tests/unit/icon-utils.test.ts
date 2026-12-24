@@ -25,9 +25,14 @@ describe('Server icon helpers', () => {
     expect(sniffImageContentType(toBuf([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg')
     expect(sniffImageContentType(textToBuf('RIFF\x24\x00\x00\x00WEBP'))).toBe('image/webp')
     expect(sniffImageContentType(textToBuf('\x00\x00\x00\x1cftypavif'))).toBe('image/avif')
+    expect(sniffImageContentType(textToBuf('\x00\x00\x00\x1cftypavis'))).toBe('image/avif')
+    expect(sniffImageContentType(textToBuf('\x00\x00\x00\x20ftypmif1\x00\x00\x00\x00mif1avif'))).toBe('image/avif')
     expect(sniffImageContentType(textToBuf('BM\x36\x00\x00\x00'))).toBe('image/bmp')
     expect(sniffImageContentType(textToBuf('<?xml version="1.0"?><!-- c --><svg xmlns="http://www.w3.org/2000/svg"></svg>'))).toBe('image/svg+xml')
     expect(sniffImageContentType(textToBuf('\uFEFF  <svg viewBox="0 0 16 16"></svg>'))).toBe('image/svg+xml')
+
+    expect(sniffImageContentType(textToBuf('\x00\x00\x00\x1cftypisom'))).toBeNull()
+    expect(sniffImageContentType(textToBuf('\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom'))).toBeNull()
 
     expect(sniffImageContentType(toBuf([0x89, 0x50, 0x4e]))).toBeNull()
     expect(sniffImageContentType(textToBuf('<!doctype html><html><svg></svg></html>'))).toBeNull()

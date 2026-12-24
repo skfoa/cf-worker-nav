@@ -103,10 +103,30 @@ export function assertSafePublicUrl(rawUrl: string, selfHostname?: string): URL 
   return parsed
 }
 
+export function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new Error('请求超时'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('请求超时'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
 export async function fetchWithSafeRedirects(
   rawUrl: string,
   opts: { selfHostname?: string; headers?: Record<string, string>; timeoutMs?: number; maxRedirects?: number } = {}
-): Promise<{ response: Response; finalUrl: string }> {
+): Promise<{ response: Response; finalUrl: string; signal: AbortSignal; release: () => void }> {
   const { selfHostname, headers = {}, timeoutMs = 5000, maxRedirects = 3 } = opts
   let currentUrl = assertSafePublicUrl(rawUrl, selfHostname).toString()
 
@@ -131,11 +151,12 @@ export async function fetchWithSafeRedirects(
         continue
       }
 
-      return { response: res, finalUrl: currentUrl }
+      return { response: res, finalUrl: currentUrl, signal: ac.signal, release: () => clearTimeout(timer) }
     }
     throw new Error('重定向次数过多')
-  } finally {
+  } catch (err) {
     clearTimeout(timer)
+    throw err
   }
 }
 
@@ -364,10 +385,14 @@ function mergeChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
   return merged
 }
 
-async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Promise<SinglePageMetaResult> {
+async function fetchSinglePageMeta(
+  targetUrl: string,
+  selfHostname?: string,
+  timeoutMs = 8000
+): Promise<SinglePageMetaResult> {
   const targetParsed = new URL(targetUrl)
   try {
-    const { response, finalUrl } = await fetchWithSafeRedirects(targetUrl, {
+    const { response, finalUrl, signal, release } = await fetchWithSafeRedirects(targetUrl, {
       selfHostname,
       headers: {
         'User-Agent':
@@ -375,78 +400,87 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
-      timeoutMs: 8000,
+      timeoutMs,
       maxRedirects: 6,
     })
 
-    if (!response.ok) {
-      response.body?.cancel().catch(() => {})
-      return {
-        ok: false,
-        title: '',
-        description: '',
-        icon: '',
-        warning: formatHttpMetaWarning(response.status),
-        redirectedToAuth: false,
-      }
-    }
-
-    const ct = response.headers.get('Content-Type') || ''
-    if (!ct.includes('text/html') && !ct.includes('application/xhtml+xml')) {
-      response.body?.cancel().catch(() => {})
-      return {
-        ok: false,
-        title: '',
-        description: '',
-        icon: '',
-        warning: '目标地址不是 HTML 网页，请手动填写',
-        redirectedToAuth: false,
-      }
-    }
-
-    const reader = response.body?.getReader()
-    const chunks: Uint8Array[] = []
-    let totalBytes = 0
-    const MAX_BYTES = 1536 * 1024
-    let seenHeadEnd = false
-    let tail = ''
-    let titleCheckCount = 0
-    let lastMerged: Uint8Array | null = null
-    let lastMergedBytes = 0
-    const latinDec = new TextDecoder('latin1')
-
-    if (reader) {
-      while (totalBytes < MAX_BYTES) {
-        const { done, value } = await reader.read()
-        if (done || !value) break
-        const slice = totalBytes + value.byteLength > MAX_BYTES ? value.subarray(0, MAX_BYTES - totalBytes) : value
-        chunks.push(slice)
-        totalBytes += slice.byteLength
-        const probe = latinDec.decode(slice)
-        const window = tail + probe
-        tail = probe.slice(-32)
-        const justSawHeadEnd = !seenHeadEnd && /<\/head>/i.test(window)
-        if (justSawHeadEnd) {
-          seenHeadEnd = true
-        }
-        const shouldCheckTitle =
-          titleCheckCount < 5 &&
-          (justSawHeadEnd || (seenHeadEnd && (/<\/title>/i.test(window) || /og:title/i.test(window))))
-        if (shouldCheckTitle) {
-          titleCheckCount++
-          lastMerged = mergeChunks(chunks, totalBytes)
-          lastMergedBytes = totalBytes
-          const withoutSvg = latinDec.decode(lastMerged).replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
-          const hasTitleSignal =
-            /<title\b[^>]*>\s*[^<\s][\s\S]*?<\/title>/i.test(withoutSvg) ||
-            /property\s*=\s*["']?og:title/i.test(withoutSvg)
-          if (hasTitleSignal) break
+    let ct = ''
+    let merged: Uint8Array
+    try {
+      if (!response.ok) {
+        response.body?.cancel().catch(() => {})
+        return {
+          ok: false,
+          title: '',
+          description: '',
+          icon: '',
+          warning: formatHttpMetaWarning(response.status),
+          redirectedToAuth: false,
         }
       }
-      reader.cancel().catch(() => {})
-    }
 
-    const merged = lastMerged && lastMergedBytes === totalBytes ? lastMerged : mergeChunks(chunks, totalBytes)
+      ct = response.headers.get('Content-Type') || ''
+      if (!ct.includes('text/html') && !ct.includes('application/xhtml+xml')) {
+        response.body?.cancel().catch(() => {})
+        return {
+          ok: false,
+          title: '',
+          description: '',
+          icon: '',
+          warning: '目标地址不是 HTML 网页，请手动填写',
+          redirectedToAuth: false,
+        }
+      }
+
+      const reader = response.body?.getReader()
+      const chunks: Uint8Array[] = []
+      let totalBytes = 0
+      const MAX_BYTES = 1536 * 1024
+      let seenHeadEnd = false
+      let tail = ''
+      let titleCheckCount = 0
+      let lastMerged: Uint8Array | null = null
+      let lastMergedBytes = 0
+      const latinDec = new TextDecoder('latin1')
+
+      if (reader) {
+        try {
+          while (totalBytes < MAX_BYTES) {
+            const { done, value } = await raceWithAbort(reader.read(), signal)
+            if (done || !value) break
+            const slice = totalBytes + value.byteLength > MAX_BYTES ? value.subarray(0, MAX_BYTES - totalBytes) : value
+            chunks.push(slice)
+            totalBytes += slice.byteLength
+            const probe = latinDec.decode(slice)
+            const window = tail + probe
+            tail = probe.slice(-32)
+            const justSawHeadEnd = !seenHeadEnd && /<\/head>/i.test(window)
+            if (justSawHeadEnd) {
+              seenHeadEnd = true
+            }
+            const shouldCheckTitle =
+              titleCheckCount < 5 &&
+              (justSawHeadEnd || (seenHeadEnd && (/<\/title>/i.test(window) || /og:title/i.test(window))))
+            if (shouldCheckTitle) {
+              titleCheckCount++
+              lastMerged = mergeChunks(chunks, totalBytes)
+              lastMergedBytes = totalBytes
+              const withoutSvg = latinDec.decode(lastMerged).replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+              const hasTitleSignal =
+                /<title\b[^>]*>\s*[^<\s][\s\S]*?<\/title>/i.test(withoutSvg) ||
+                /property\s*=\s*["']?og:title/i.test(withoutSvg)
+              if (hasTitleSignal) break
+            }
+          }
+        } finally {
+          reader.cancel().catch(() => {})
+        }
+      }
+
+      merged = lastMerged && lastMergedBytes === totalBytes ? lastMerged : mergeChunks(chunks, totalBytes)
+    } finally {
+      release()
+    }
 
     const html = decodeHtmlBytes(merged, ct)
     const meta = extractHtmlMetadata(html, finalUrl)
@@ -482,15 +516,17 @@ async function fetchSinglePageMeta(targetUrl: string, selfHostname?: string): Pr
 
 export async function fetchUrlMetadata(
   rawUrl: string,
-  selfHostname?: string
+  selfHostname?: string,
+  opts?: { timeoutMs?: number }
 ): Promise<{ title: string; description: string; icon: string; warning?: string }> {
   const parsedInput = assertSafePublicUrl(rawUrl, selfHostname)
-  const primary = await fetchSinglePageMeta(parsedInput.toString(), selfHostname)
+  const timeoutMs = opts?.timeoutMs ?? 8000
+  const primary = await fetchSinglePageMeta(parsedInput.toString(), selfHostname, timeoutMs)
 
   const isSubpath = parsedInput.pathname !== '/' || parsedInput.search !== ''
   const isLoginWallTitle = /^(?:(?:sign\s*in|log\s*in)\b|登录(?=$|[\s\-|·—–:：]))/i.test(primary.title)
   if (isSubpath && (!primary.ok || !primary.title || primary.redirectedToAuth || isLoginWallTitle)) {
-    const rootRes = await fetchSinglePageMeta(parsedInput.origin + '/', selfHostname)
+    const rootRes = await fetchSinglePageMeta(parsedInput.origin + '/', selfHostname, timeoutMs)
     const title = primary.redirectedToAuth
       ? rootRes.title
       : isLoginWallTitle

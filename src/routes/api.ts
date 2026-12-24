@@ -15,7 +15,7 @@ import {
 import { requireAuth, requireRoot, getCookieSecret } from '../middleware/auth'
 import { signSession } from '../utils/session'
 import { safeCompare } from '../utils/security'
-import { assertSafePublicUrl, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname, UnsafeUrlError } from '../utils/ssrf'
+import { assertSafePublicUrl, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname, raceWithAbort, UnsafeUrlError } from '../utils/ssrf'
 import { buildLetterAvatarSvg, ICON_DOMAIN_REGEX } from '../shared/icon'
 import { getFallbackParentDomain, isGoogleDefaultGlobe, sniffImageContentType } from '../utils/icon'
 
@@ -152,29 +152,36 @@ api.get('/icon', async (c) => {
     if (!url) return null
     const { timeoutMs = 4000, minBytes = 101, rejectGoogleGlobe = false } = opts
     try {
-      const { response: res } = await fetchWithSafeRedirects(url, {
+      const { response: res, signal, release } = await fetchWithSafeRedirects(url, {
         selfHostname: reqUrl.hostname,
         headers: { 'User-Agent': ua },
         timeoutMs,
         maxRedirects: 3,
       })
-      if (!res.ok) {
+      try {
+        if (!res.ok) {
+          res.body?.cancel().catch(() => {})
+          return null
+        }
+        const cl = res.headers.get('Content-Length')
+        if (cl && parseInt(cl, 10) > 512 * 1024) {
+          res.body?.cancel().catch(() => {})
+          return null
+        }
+        const body = await raceWithAbort(res.arrayBuffer(), signal)
+        if (body.byteLength < minBytes || body.byteLength > 512 * 1024) return null
+        const magicCt = sniffImageContentType(body)
+        if (!magicCt) return null
+        if (rejectGoogleGlobe && (await isGoogleDefaultGlobe(body))) return null
+        const rawCt = (res.headers.get('Content-Type') || '').trim()
+        const ct = rawCt.toLowerCase().startsWith('image/') ? rawCt : magicCt
+        return { body, ct }
+      } catch {
         res.body?.cancel().catch(() => {})
         return null
+      } finally {
+        release()
       }
-      const cl = res.headers.get('Content-Length')
-      if (cl && parseInt(cl, 10) > 512 * 1024) {
-        res.body?.cancel().catch(() => {})
-        return null
-      }
-      const body = await res.arrayBuffer()
-      if (body.byteLength < minBytes || body.byteLength > 512 * 1024) return null
-      const magicCt = sniffImageContentType(body)
-      if (!magicCt) return null
-      if (rejectGoogleGlobe && (await isGoogleDefaultGlobe(body))) return null
-      const rawCt = (res.headers.get('Content-Type') || '').trim()
-      const ct = rawCt.toLowerCase().startsWith('image/') ? rawCt : magicCt
-      return { body, ct }
     } catch {
       return null
     }
@@ -201,29 +208,42 @@ api.get('/icon', async (c) => {
 
     // ═══ 第三层：解析 HTML <head> + manifest ═══
     try {
-      const { response: htmlRes, finalUrl: htmlFinalUrl } = await fetchWithSafeRedirects(`https://${targetDomain}/`, {
+      const { response: htmlRes, finalUrl: htmlFinalUrl, signal: htmlSignal, release: releaseHtml } = await fetchWithSafeRedirects(`https://${targetDomain}/`, {
         selfHostname: reqUrl.hostname,
         headers: { 'User-Agent': ua, 'Accept': 'text/html' },
         timeoutMs: 5000,
         maxRedirects: 3,
       })
-      if (htmlRes.ok && (htmlRes.headers.get('Content-Type') || '').includes('text/html')) {
-        // 流式读取前 32KB
-        const reader = htmlRes.body?.getReader()
-        let html = ''
-        if (reader) {
-          const dec = new TextDecoder()
-          let bytes = 0
-          while (bytes < 32768) {
-            const { done, value } = await reader.read()
-            if (done) break
-            html += dec.decode(value, { stream: true })
-            bytes += value.byteLength
-            if (html.includes('</head>') || html.includes('</HEAD>')) break
+      let html = ''
+      let canParseHtml = false
+      try {
+        if (htmlRes.ok && (htmlRes.headers.get('Content-Type') || '').includes('text/html')) {
+          canParseHtml = true
+          // 流式读取前 32KB
+          const reader = htmlRes.body?.getReader()
+          if (reader) {
+            try {
+              const dec = new TextDecoder()
+              let bytes = 0
+              while (bytes < 32768) {
+                const { done, value } = await raceWithAbort(reader.read(), htmlSignal)
+                if (done) break
+                html += dec.decode(value, { stream: true })
+                bytes += value.byteLength
+                if (html.includes('</head>') || html.includes('</HEAD>')) break
+              }
+            } finally {
+              reader.cancel().catch(() => {})
+            }
           }
-          reader.cancel().catch(() => {})
+        } else {
+          htmlRes.body?.cancel().catch(() => {})
         }
+      } finally {
+        releaseHtml()
+      }
 
+      if (canParseHtml) {
         // 提取 <link rel="icon/shortcut icon/apple-touch-icon"> 的 href
         const iconUrls: string[] = []
         const re = /<link\s[^>]*?(?:rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'][^>]*?href\s*=\s*["']([^"']+)["']|href\s*=\s*["']([^"']+)["'][^>]*?rel\s*=\s*["'](?:icon|shortcut icon|apple-touch-icon(?:-precomposed)?)["'])[^>]*>/gi
@@ -249,24 +269,33 @@ api.get('/icon', async (c) => {
         const manifestUrl = manifestHref ? toAbsolute(manifestHref, htmlFinalUrl) : ''
         if (manifestUrl) {
           try {
-            const { response: mRes, finalUrl: manifestFinalUrl } = await fetchWithSafeRedirects(manifestUrl, {
+            const { response: mRes, finalUrl: manifestFinalUrl, signal: mSignal, release: releaseManifest } = await fetchWithSafeRedirects(manifestUrl, {
               selfHostname: reqUrl.hostname,
               headers: { 'User-Agent': ua },
               timeoutMs: 3000,
               maxRedirects: 3,
             })
-            if (mRes.ok) {
-              const mj = await mRes.json() as { icons?: Array<{ src: string; sizes?: string; type?: string }> }
-              if (mj.icons?.length) {
-                const sorted = [...mj.icons].sort((a, b) =>
-                  parseInt(b.sizes?.split('x')[0] || '0') - parseInt(a.sizes?.split('x')[0] || '0')
-                )
-                const mResults = await Promise.allSettled(
-                  sorted.slice(0, 2).map((i) => tryFetchImage(toAbsolute(i.src, manifestFinalUrl), { timeoutMs: 3000, minBytes: 101 }))
-                )
-                for (const r of mResults) {
-                  if (r.status === 'fulfilled' && r.value) return r.value
-                }
+            let mj: { icons?: Array<{ src: string; sizes?: string; type?: string }> } | null = null
+            try {
+              if (mRes.ok) {
+                mj = await raceWithAbort(mRes.json(), mSignal) as { icons?: Array<{ src: string; sizes?: string; type?: string }> }
+              } else {
+                mRes.body?.cancel().catch(() => {})
+              }
+            } catch {
+              mRes.body?.cancel().catch(() => {})
+            } finally {
+              releaseManifest()
+            }
+            if (mj?.icons?.length) {
+              const sorted = [...mj.icons].sort((a, b) =>
+                parseInt(b.sizes?.split('x')[0] || '0') - parseInt(a.sizes?.split('x')[0] || '0')
+              )
+              const mResults = await Promise.allSettled(
+                sorted.slice(0, 2).map((i) => tryFetchImage(toAbsolute(i.src, manifestFinalUrl), { timeoutMs: 3000, minBytes: 101 }))
+              )
+              for (const r of mResults) {
+                if (r.status === 'fulfilled' && r.value) return r.value
               }
             }
           } catch { /* manifest 解析失败 */ }
@@ -346,13 +375,17 @@ api.get('/icon', async (c) => {
       const domainCacheKey = new Request(`https://icon-cache.internal/icon/${validFallbackDomain}`, { method: 'GET' })
       let fallbackHit: { body: ArrayBuffer; ct: string } | null = null
       const cachedDomain = await cache.match(domainCacheKey)
-      if (cachedDomain && cachedDomain.headers.get('X-Icon-Source') === 'fetched') {
+      const cachedDomainSource = cachedDomain?.headers.get('X-Icon-Source')
+      if (cachedDomain && cachedDomainSource === 'fetched') {
         const cachedBody = await cachedDomain.arrayBuffer()
         const cachedCt = cachedDomain.headers.get('Content-Type') || 'image/png'
         if (cachedBody.byteLength > 0) {
           fallbackHit = { body: cachedBody, ct: cachedCt }
         }
+      } else if (cachedDomain && cachedDomainSource === 'generated') {
+        cachedDomain.body?.cancel().catch(() => {})
       } else {
+        cachedDomain?.body?.cancel().catch(() => {})
         fallbackHit = await probeDomainIcon(validFallbackDomain)
         if (fallbackHit) {
           c.executionCtx.waitUntil(
@@ -406,7 +439,11 @@ api.get('/icon', async (c) => {
     })
     c.executionCtx.waitUntil(
       cache.put(cacheKey, new Response(svgBody, {
-        headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+        headers: {
+          'Content-Type': 'image/svg+xml',
+          'Cache-Control': 'public, max-age=86400, s-maxage=86400',
+          'X-Icon-Source': 'generated-fallback',
+        },
       }))
     )
     return fallbackResponse

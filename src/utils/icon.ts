@@ -130,7 +130,7 @@ export function sniffImageContentType(buffer: ArrayBuffer): string | null {
     return 'image/webp'
   }
 
-  // AVIF: ....ftyp
+  // AVIF: ....ftyp + major/compatible brand avif/avis
   if (
     u8.length >= 12 &&
     u8[4] === 0x66 &&
@@ -138,7 +138,22 @@ export function sniffImageContentType(buffer: ArrayBuffer): string | null {
     u8[6] === 0x79 &&
     u8[7] === 0x70
   ) {
-    return 'image/avif'
+    const brandAt = (offset: number): string =>
+      String.fromCharCode(u8[offset], u8[offset + 1], u8[offset + 2], u8[offset + 3])
+    const majorBrand = brandAt(8)
+    if (majorBrand === 'avif' || majorBrand === 'avis') {
+      return 'image/avif'
+    }
+    if (majorBrand === 'mif1' || majorBrand === 'msf1') {
+      const boxSize = ((u8[0] << 24) | (u8[1] << 16) | (u8[2] << 8) | u8[3]) >>> 0
+      const limit = Math.min(boxSize >= 12 ? boxSize : u8.length, u8.length, 64)
+      for (let offset = 16; offset + 4 <= limit; offset += 4) {
+        const compatibleBrand = brandAt(offset)
+        if (compatibleBrand === 'avif' || compatibleBrand === 'avis') {
+          return 'image/avif'
+        }
+      }
+    }
   }
 
   // BMP: BM

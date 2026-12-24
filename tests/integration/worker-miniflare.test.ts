@@ -838,6 +838,53 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     expect(noDomainRes.status).toBe(200)
     expect(noDomainRes.headers.get('X-Icon-Source')).toBe('generated-fallback')
     expect(noDomainRes.headers.get('Content-Type')).toBe('image/svg+xml')
+
+    await new Promise((r) => setTimeout(r, 100))
+    const noDomainHit = await mf.dispatchFetch(
+      `${ORIGIN}/api/icon?url=${encodeURIComponent(deadNoDomain)}`,
+      { headers: { 'Sec-Fetch-Site': 'same-origin' } }
+    )
+    expect(noDomainHit.status).toBe(200)
+    expect(noDomainHit.headers.get('X-Cache')).toBe('HIT')
+    expect(noDomainHit.headers.get('X-Icon-Source')).toBe('generated-fallback')
+  })
+
+  it('skips re-probing a domain with Mode 2 generated negative cache during Mode 1 custom URL fallback', async () => {
+    const host = 'neg-cached.example.com'
+    fetchMock.get('https://icons.duckduckgo.com').intercept({ path: `/ip3/${host}.ico` }).reply(404, 'no')
+    fetchMock
+      .get('https://www.google.com')
+      .intercept({ path: `/s2/favicons?domain_url=${encodeURIComponent(`https://${host}`)}&sz=64` })
+      .reply(404, 'no')
+    fetchMock.get(`https://${host}`).intercept({ path: '/' }).reply(404, 'no')
+    for (const staticPath of ['/favicon.ico', '/favicon.svg', '/favicon.png', '/apple-touch-icon.png']) {
+      fetchMock.get(`https://${host}`).intercept({ path: staticPath }).reply(404, 'no')
+    }
+
+    const mode2Res = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=${host}`, {
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(mode2Res.status).toBe(200)
+    expect(mode2Res.headers.get('X-Icon-Source')).toBe('generated')
+    await new Promise((r) => setTimeout(r, 100))
+
+    let reprobed = false
+    fetchMock.get(`https://${host}`).intercept({ path: '/dead.png' }).reply(404, 'gone')
+    fetchMock
+      .get('https://icons.duckduckgo.com')
+      .intercept({ path: `/ip3/${host}.ico` })
+      .reply(() => {
+        reprobed = true
+        return { statusCode: 404, data: 'no' }
+      })
+
+    const mode1Res = await mf.dispatchFetch(
+      `${ORIGIN}/api/icon?url=${encodeURIComponent(`https://${host}/dead.png`)}&domain=${host}`,
+      { headers: { 'Sec-Fetch-Site': 'same-origin' } }
+    )
+    expect(mode1Res.status).toBe(200)
+    expect(mode1Res.headers.get('X-Icon-Source')).toBe('generated-fallback')
+    expect(reprobed).toBe(false)
   })
 
   it('falls back to safe parent domain DDG/Google for app subdomains and never queries public hosting suffixes', async () => {

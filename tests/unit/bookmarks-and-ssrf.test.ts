@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { chunkImportGroups, normalizeImportGroups, parseBookmarksHtml } from '../../src/client/bookmarks'
 import { ConfigUpdateSchema, IconPurgeSchema, LinkBatchSchema, LinkMetaSchema } from '../../src/types'
-import { assertSafePublicUrl, extractHtmlMetadata, fetchUrlMetadata, isPrivateOrReservedHostname } from '../../src/utils/ssrf'
+import { assertSafePublicUrl, extractHtmlMetadata, fetchUrlMetadata, fetchWithSafeRedirects, isPrivateOrReservedHostname } from '../../src/utils/ssrf'
 
 const origDOMParser = (globalThis as Record<string, unknown>).DOMParser
 const origFetch = globalThis.fetch
@@ -291,6 +291,79 @@ describe('SSRF protection & HTML metadata extraction', () => {
     expect(bigHeadMeta.title).toBe('Gmail')
     expect(canceled).toBe(true)
     expect(pulledTrailingBodyChunks).toBeLessThan(4)
+  })
+
+  it('keeps timeout armed while reading response body and clears timer on release()', async () => {
+    const enc = new TextEncoder()
+
+    // Case A: fetchWithSafeRedirects timer stays armed past headers until release()
+    let rawAborted = false
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        rawAborted = true
+      })
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode('<html><head>'))
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html' } })
+    }) as typeof fetch
+
+    const rawRes = await fetchWithSafeRedirects('https://stalled-raw.example.com/', { timeoutMs: 80 })
+    const rawReader = rawRes.response.body!.getReader()
+    await rawReader.read()
+    await new Promise((r) => setTimeout(r, 150))
+    expect(rawAborted).toBe(true)
+    ;(rawRes as { release?: () => void }).release?.()
+    await rawReader.cancel().catch(() => {})
+
+    // Case B: fetchUrlMetadata aborts a stalled HTML body within timeoutMs
+    let metaAborted = false
+    let metaCanceled = false
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        metaAborted = true
+      })
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode('<html><head>'))
+        },
+        cancel() {
+          metaCanceled = true
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html' } })
+    }) as typeof fetch
+
+    const raceResult = await Promise.race([
+      fetchUrlMetadata('https://stalled-meta.example.com/', '123.pixel5.de5.net', { timeoutMs: 80 }),
+      new Promise<'HUNG'>((r) => setTimeout(() => r('HUNG'), 400)),
+    ])
+    expect(raceResult).not.toBe('HUNG')
+    expect(metaAborted).toBe(true)
+    expect(metaCanceled).toBe(true)
+    if (raceResult !== 'HUNG') {
+      expect(raceResult.warning).toContain('超时')
+    }
+
+    // Case C: release() clears timer cleanly when body finishes early
+    let fastAborted = false
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        fastAborted = true
+      })
+      return new Response('<html><head><title>Fast</title></head></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    }) as typeof fetch
+
+    const fastRes = await fetchWithSafeRedirects('https://fast.example.com/', { timeoutMs: 80 })
+    await fastRes.response.text()
+    ;(fastRes as { release?: () => void }).release?.()
+    await new Promise((r) => setTimeout(r, 120))
+    expect(fastAborted).toBe(false)
   })
 })
 
