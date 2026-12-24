@@ -78,9 +78,11 @@
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API Token |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户 ID |
 | `CLOUDFLARE_D1_ID` | 前置步骤创建的 D1 Database ID |
-| `PASSWORD` | 管理员登录密码 |
-| `COOKIE_SECRET` | Cookie 签名密钥（建议用随机长字符串） |
-| `TOKEN_SALT` | API Token 哈希盐值（建议用随机长字符串） |
+| `PASSWORD` | 自定义管理员登录密码（用于登录 `/admin`） |
+| `COOKIE_SECRET` | 自定义随机字符串（32 位以上字母数字，用于签名登录 Cookie，无需记住） |
+| `TOKEN_SALT` | 自定义随机字符串（32 位以上字母数字，与 `COOKIE_SECRET` 不同即可，用于加密只读 API 令牌，无需记住） |
+
+> 提示：`PASSWORD`、`COOKIE_SECRET`、`TOKEN_SALT` 都是**你自己定**的，不是从 Cloudflare 后台复制的。后两项可用密码生成器随机生成，或在终端执行两次 `openssl rand -hex 32` 分别填入；日后若修改 `COOKIE_SECRET` 仅需重新登录，修改 `TOKEN_SALT` 会使之前生成的只读 API 令牌失效。
 
 4. **触发部署**：
    - **首次部署**：在仓库 **Actions** → **Deploy Worker** → 点击 **Run workflow**（`init_db` 保持默认 `auto`，全新空库会自动执行 `migrations/0001_init.sql` 建表，已有数据不会覆盖）。
@@ -119,7 +121,7 @@ npm run deploy
    - **Build output directory**：`dist/pages`
 3. 首次自动构建完成后，按顺序完成以下 4 步（缺一步会报 `500`）：
    1. 在项目 **Settings → Bindings** 添加 D1 数据库绑定：变量名填 **`DB`**，数据库选 `nav-db`。
-   2. 在 **Settings → Variables and Secrets** 添加环境变量 / 密钥：`PASSWORD`、`COOKIE_SECRET`、`TOKEN_SALT`。
+   2. 在 **Settings → Variables and Secrets** 添加环境变量 / 密钥：`PASSWORD`、`COOKIE_SECRET`、`TOKEN_SALT`（均为自定义值，后两项随机生成 32 位以上字母数字即可，无需记住）。
    3. **仅全新空库执行一次建表**：打开 D1 控制台的 `nav-db` → **Console**，粘贴执行 [migrations/0001_init.sql](migrations/0001_init.sql)（或本地执行 `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql`）。
    4. 回到 Pages 项目 **Deployments**，点击最新记录右侧的 **Retry deployment（重试部署）**，让 D1 绑定与环境变量生效。
 

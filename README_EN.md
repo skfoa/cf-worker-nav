@@ -78,9 +78,11 @@ An open-source personal bookmark startpage built on Cloudflare Workers + D1, fea
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API Token |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare Account ID |
 | `CLOUDFLARE_D1_ID` | D1 Database ID (UUID) |
-| `PASSWORD` | Admin login password |
-| `COOKIE_SECRET` | Cookie signing secret (random long string) |
-| `TOKEN_SALT` | API Token hashing salt (random long string) |
+| `PASSWORD` | Your own admin login password (used at `/admin`) |
+| `COOKIE_SECRET` | Self-generated random string (32+ chars, signs login cookies; no need to memorize) |
+| `TOKEN_SALT` | Another self-generated random string (32+ chars, different from `COOKIE_SECRET`, hashes read-only API tokens; no need to memorize) |
+
+> Tip: `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT` are values **you create yourself**, not copied from Cloudflare. Generate the last two with any password manager or by running `openssl rand -hex 32` twice. Changing `COOKIE_SECRET` later just signs you out; changing `TOKEN_SALT` invalidates previously created read-only API tokens.
 
 4. **Deploy**:
    - **First deploy**: Go to **Actions** → **Deploy Worker** → **Run workflow** (leave `init_db` as `auto`; an empty database automatically runs `migrations/0001_init.sql` without overwriting existing data).
@@ -119,7 +121,7 @@ Ideal if you prefer connecting your fork directly in the Cloudflare Dashboard (o
    - **Build output directory**: `dist/pages`
 3. After the first automatic build finishes, complete these 4 steps (otherwise requests return `500`):
    1. Under **Settings → Bindings**, bind your D1 database with variable name **`DB`** → `nav-db`.
-   2. Under **Settings → Variables and Secrets**, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT`.
+   2. Under **Settings → Variables and Secrets**, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT` (all self-chosen; generate 32+ random characters for the last two, no need to memorize).
    3. **Initialize schema once (empty DB only)**: open `nav-db` → **Console** in the D1 dashboard and run [migrations/0001_init.sql](migrations/0001_init.sql) (or run `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql` locally).
    4. Open **Deployments** in your Pages project and click **Retry deployment** so the new D1 binding and environment variables take effect.
 
