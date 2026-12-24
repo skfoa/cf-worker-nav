@@ -74,7 +74,18 @@ jobs:
             echo "⏭️ 已选择跳过 D1 初始化"
             exit 0
           fi
-          OUT=$(npx wrangler d1 execute nav-db --remote --yes --json --command "SELECT count(*) AS cnt FROM sqlite_master WHERE type='table' AND name='categories';" 2>/dev/null || echo "")
+          ERR_FILE=$(mktemp)
+          RC=0
+          OUT=$(npx wrangler d1 execute nav-db --remote --yes --json --command "SELECT count(*) AS cnt FROM sqlite_master WHERE type='table' AND name='categories';" 2>"$ERR_FILE") || RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "should_init=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::D1 状态查询失败（exit=$RC），已跳过 0001_init.sql。若为全新部署，请检查 API Token 是否已补充 Account -> D1 -> Edit 权限，以及 CLOUDFLARE_D1_ID 是否正确。"
+            [ -s "$ERR_FILE" ] && cat "$ERR_FILE" >&2
+            [ -n "$OUT" ] && echo "$OUT" >&2
+            rm -f "$ERR_FILE"
+            exit 0
+          fi
+          rm -f "$ERR_FILE"
           CNT=$(node -e "try { const d = JSON.parse(process.argv[1]); const ok = Array.isArray(d) && d[0]?.success === true && Array.isArray(d[0]?.results) && d[0].results.length === 1; console.log(ok ? String(d[0].results[0].cnt) : ''); } catch { console.log(''); }" "$OUT")
           if [ "$CNT" = "0" ]; then
             echo "should_init=true" >> "$GITHUB_OUTPUT"

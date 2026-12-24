@@ -69,7 +69,7 @@ An open-source personal bookmark startpage built on Cloudflare Workers + D1, fea
 ### Option 1: GitHub Actions (Recommended)
 1. **Fork this repository** to your GitHub account.
 2. **Prepare Cloudflare credentials**:
-   - **API Token**: Create one at [API Tokens](https://dash.cloudflare.com/profile/api-tokens) using the `Edit Cloudflare Workers` template.
+   - **API Token**: Create one at [API Tokens](https://dash.cloudflare.com/profile/api-tokens) using the `Edit Cloudflare Workers` template, then click **Add more** to add **`Account` → `D1` → `Edit`** (not included in the template by default, and required for first-run automatic schema initialization).
    - **Account ID**: Copy it from the right sidebar of **Workers & Pages** in the Cloudflare Dashboard.
 3. **Add 6 GitHub Secrets** under **Settings** → **Secrets and variables** → **Actions** → **New repository secret**:
 
@@ -221,7 +221,7 @@ npm test
 > Lockouts expire automatically after 15 minutes. To unlock immediately, run `DELETE FROM login_attempts;` in the Cloudflare D1 console.
 
 **Q: How do I use a read-only API token, or grant write access?**
-> Generate one in **Settings → Read-only API Tokens** (shown once). Pass `Authorization: Bearer <token>` to call `GET /api/data` (includes private bookmarks). Write access is blocked by default; modify [src/middleware/auth.ts](src/middleware/auth.ts#L159) and redeploy if you need it.
+> Generate one in **Settings → Read-only API Tokens** (shown once). Pass `Authorization: Bearer <token>` to call `GET /api/data` (includes private bookmarks). Write access is blocked by default; modify [src/middleware/auth.ts](src/middleware/auth.ts#L160) and redeploy if you need it.
 
 **Q: What if a site has no icon or a broken icon?**
 > Open the edit modal and click **Refresh icon cache** to re-fetch and reload immediately, or paste a stable icon URL. For iconless sites, enable **Use local letter icon** (individually or in bulk) to avoid future icon requests.

@@ -69,7 +69,7 @@
 ### 方式一：GitHub Actions 自动部署（推荐）
 1. **Fork 本仓库**到你的 GitHub 账号下。
 2. **准备 Cloudflare 凭证**：
-   - **API Token**：在 [API Tokens](https://dash.cloudflare.com/profile/api-tokens) 使用 `Edit Cloudflare Workers` 模板创建。
+   - **API Token**：在 [API Tokens](https://dash.cloudflare.com/profile/api-tokens) 使用 `Edit Cloudflare Workers` 模板创建，并点击 **添加更多权限** 补充一条 **`账户 (Account)` → `D1` → `编辑 (Edit)`**（模板默认不含 D1 权限，不加会导致首次自动建表无法执行）。
    - **Account ID**：在 Cloudflare Dashboard → **Workers & Pages** 页面右侧复制。
 3. **配置 GitHub Secrets**：进入仓库 **Settings** → **Secrets and variables** → **Actions** → **New repository secret**，添加以下 **6 个密钥**：
 
@@ -221,7 +221,7 @@ npm test
 > 默认锁定 15 分钟自动解除；如果想立刻解封，可以在 Cloudflare D1 控制台执行 `DELETE FROM login_attempts;`。
 
 **Q: 只读 API Token 怎么用？能不能给它写权限？**
-> 登录后在 **「设置」→「只读 API 令牌」** 生成并复制（明文只显示一次）。请求时带请求头 `Authorization: Bearer <token>` 可调用 `GET /api/data` 读取全部书签（含私有书签），默认不能修改数据。如确实需要写权限，可修改 [src/middleware/auth.ts](src/middleware/auth.ts#L159) 后重新部署。
+> 登录后在 **「设置」→「只读 API 令牌」** 生成并复制（明文只显示一次）。请求时带请求头 `Authorization: Bearer <token>` 可调用 `GET /api/data` 读取全部书签（含私有书签），默认不能修改数据。如确实需要写权限，可修改 [src/middleware/auth.ts](src/middleware/auth.ts#L160) 后重新部署。
 
 **Q: 某个网站抓不到图标或图标显示错了怎么办？**
 > 编辑该链接时点 **「🔄 刷新图标缓存」** 重新抓取并立即重载，或填入稳定的图标 URL；如果该站点本身没有图标，勾选 **「使用本地首字母图标」**（或多选批量设置），之后不再发图标请求。
