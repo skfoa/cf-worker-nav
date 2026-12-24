@@ -43,7 +43,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
     expect(isPrivateOrReservedHostname('github.com')).toBe(false)
     expect(isPrivateOrReservedHostname('1.1.1.1')).toBe(false)
     expect(() => assertSafePublicUrl('https://user:pass@github.com/')).toThrow(/凭据/)
-    expect(() => assertSafePublicUrl('https://123.pixel5.de5.net/page', '123.pixel5.de5.net')).toThrow(/本站/)
+    expect(() => assertSafePublicUrl('https://nav.example.com/page', 'nav.example.com')).toThrow(/本站/)
     expect(() => assertSafePublicUrl('ftp://github.com/file')).toThrow(/http/)
   })
 
@@ -89,7 +89,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       throw new Error('unexpected fetch: ' + u)
     }) as typeof fetch
 
-    await expect(fetchUrlMetadata('https://redir.example.com/go', '123.pixel5.de5.net')).rejects.toThrow(/内网/)
+    await expect(fetchUrlMetadata('https://redir.example.com/go', 'nav.example.com')).rejects.toThrow(/内网/)
     expect(calledUrls).toEqual(['https://redir.example.com/go'])
 
     // 安全公网 301 重定向 + 相对图标解析
@@ -104,7 +104,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       )
     }) as typeof fetch
 
-    const ok = await fetchUrlMetadata('https://short.example.com/a', '123.pixel5.de5.net')
+    const ok = await fetchUrlMetadata('https://short.example.com/a', 'nav.example.com')
     expect(ok.title).toBe('Final Page')
     expect(ok.description).toBe('Loaded')
     expect(ok.icon).toBe('https://final.example.com/icon.svg')
@@ -164,7 +164,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       })
       return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     }) as typeof fetch
-    const streamMeta = await fetchUrlMetadata('https://console.groq.com/', '123.pixel5.de5.net')
+    const streamMeta = await fetchUrlMetadata('https://console.groq.com/', 'nav.example.com')
     expect(streamMeta.title).toBe('GroqCloud')
 
     // 2. 4 跳安全重定向（超过原有 maxRedirects=3）
@@ -186,7 +186,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
         headers: { 'Content-Type': 'text/html' },
       })
     }) as typeof fetch
-    const hopMeta = await fetchUrlMetadata(chain[0], '123.pixel5.de5.net')
+    const hopMeta = await fetchUrlMetadata(chain[0], 'nav.example.com')
     expect(hopMeta.title).toBe('Hopped OK')
 
     // 3. 子路径返回 520 或跨域跳登录页时，自动回退抓同域根目录 /
@@ -203,7 +203,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       }
       throw new Error('unexpected: ' + u)
     }) as typeof fetch
-    const fallback520 = await fetchUrlMetadata('https://app.example.com/dashboard', '123.pixel5.de5.net')
+    const fallback520 = await fetchUrlMetadata('https://app.example.com/dashboard', 'nav.example.com')
     expect(fallback520.title).toBe('App Home')
     expect(fallback520.description).toBe('Official home')
     expect(fallback520.warning).toBeUndefined()
@@ -227,7 +227,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       }
       throw new Error('unexpected: ' + u)
     }) as typeof fetch
-    const authFallback = await fetchUrlMetadata('https://studio.example.com/prompts/new_chat', '123.pixel5.de5.net')
+    const authFallback = await fetchUrlMetadata('https://studio.example.com/prompts/new_chat', 'nav.example.com')
     expect(authFallback.title).toBe('Studio Home')
 
     // 4. 中文登录墙标题（不依赖 ASCII \b）触发根目录回退，且根目录无标题时保留原标题
@@ -247,12 +247,12 @@ describe('SSRF protection & HTML metadata extraction', () => {
       }
       throw new Error('unexpected: ' + u)
     }) as typeof fetch
-    const cnLoginFallback = await fetchUrlMetadata('https://cn.example.com/user', '123.pixel5.de5.net')
+    const cnLoginFallback = await fetchUrlMetadata('https://cn.example.com/user', 'nav.example.com')
     expect(cnLoginFallback.title).toBe('正式站点首页')
 
     // 5. 根目录本身返回 520 时返回清晰中文提示
     globalThis.fetch = (async () => new Response('cf 520', { status: 520 })) as typeof fetch
-    const root520 = await fetchUrlMetadata('https://hiden.example.com/', '123.pixel5.de5.net')
+    const root520 = await fetchUrlMetadata('https://hiden.example.com/', 'nav.example.com')
     expect(root520.warning).toContain('源站连接或证书握手异常')
     expect(root520.warning).toContain('520')
 
@@ -287,7 +287,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
       })
       return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     }) as typeof fetch
-    const bigHeadMeta = await fetchUrlMetadata('https://bighead.example.com/', '123.pixel5.de5.net')
+    const bigHeadMeta = await fetchUrlMetadata('https://bighead.example.com/', 'nav.example.com')
     expect(bigHeadMeta.title).toBe('Gmail')
     expect(canceled).toBe(true)
     expect(pulledTrailingBodyChunks).toBeLessThan(4)
@@ -337,7 +337,7 @@ describe('SSRF protection & HTML metadata extraction', () => {
     }) as typeof fetch
 
     const raceResult = await Promise.race([
-      fetchUrlMetadata('https://stalled-meta.example.com/', '123.pixel5.de5.net', { timeoutMs: 80 }),
+      fetchUrlMetadata('https://stalled-meta.example.com/', 'nav.example.com', { timeoutMs: 80 }),
       new Promise<'HUNG'>((r) => setTimeout(() => r('HUNG'), 400)),
     ])
     expect(raceResult).not.toBe('HUNG')

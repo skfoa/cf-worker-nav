@@ -54,7 +54,7 @@ describe('Server icon helpers', () => {
 
     expect(getFallbackParentDomain('app.pages.dev')).toBeNull()
     expect(getFallbackParentDomain('www.zz.cd')).toBeNull()
-    expect(getFallbackParentDomain('123.void5.de5.net')).toBeNull()
+    expect(getFallbackParentDomain('node1.demo.de5.net')).toBeNull()
     expect(getFallbackParentDomain('example.com')).toBeNull()
     expect(getFallbackParentDomain('random.sub.example.com')).toBeNull()
   })

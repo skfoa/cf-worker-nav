@@ -59,12 +59,12 @@ describe('Client DOM & Icon fallback', () => {
   })
 
   it('resolves letter-icon marker and non-domain hosts directly to inline SVG without /api/icon', () => {
-    const letterRes = getClientIconSrc({ title: '自建服务', url: 'https://123.void.gv.uy', icon: LETTER_ICON_TOKEN })
+    const letterRes = getClientIconSrc({ title: '自建服务', url: 'https://app.demo.example', icon: LETTER_ICON_TOKEN })
     expect(letterRes.isInline).toBe(true)
     expect(letterRes.iconSrc.startsWith('data:image/svg+xml,')).toBe(true)
     expect(decodeURIComponent(letterRes.iconSrc)).toContain('>自</text></svg>')
 
-    const upperRes = getClientIconSrc({ title: 'Panel', url: 'https://cp.xdmc.kdns.fr', icon: ' LETTER ' })
+    const upperRes = getClientIconSrc({ title: 'Panel', url: 'https://panel.demo.example', icon: ' LETTER ' })
     expect(upperRes.isInline).toBe(true)
     expect(decodeURIComponent(upperRes.iconSrc)).toContain('>P</text></svg>')
 
@@ -100,7 +100,7 @@ describe('Client DOM & Icon fallback', () => {
     expect(customOnIp.iconSrc).toBe('/api/icon?url=https%3A%2F%2Fcdn.example.com%2Fnas.png')
 
     // 标题以代理对 Emoji 开头时不得因 charAt(0) 拆断高位代理导致 encodeURIComponent 抛 URIError
-    const emojiRes = getClientIconSrc({ title: '🚀 面板', url: 'https://123.void.gv.uy', icon: LETTER_ICON_TOKEN })
+    const emojiRes = getClientIconSrc({ title: '🚀 面板', url: 'https://app.demo.example', icon: LETTER_ICON_TOKEN })
     expect(emojiRes.isInline).toBe(true)
     expect(decodeURIComponent(emojiRes.iconSrc)).toContain('>🚀</text></svg>')
 

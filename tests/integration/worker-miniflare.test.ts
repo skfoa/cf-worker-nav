@@ -3,7 +3,7 @@ import type { Miniflare } from 'miniflare'
 import { ASSET_VERSIONS } from '../../src/generated/assets'
 import { createTestWorker } from '../helpers/worker'
 
-const ORIGIN = 'https://123.pixel5.de5.net'
+const ORIGIN = 'https://nav.example.com'
 const FAKE_PNG_BYTES = Buffer.alloc(120)
 FAKE_PNG_BYTES.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
 
@@ -431,7 +431,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     })
     expect(selfUrlReq.status).toBe(400)
 
-    const selfDomainReq = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=123.pixel5.de5.net`, {
+    const selfDomainReq = await mf.dispatchFetch(`${ORIGIN}/api/icon?domain=nav.example.com`, {
       headers: { 'Sec-Fetch-Site': 'same-origin' },
     })
     expect(selfDomainReq.status).toBe(400)
