@@ -10,7 +10,7 @@
 ![Hono](https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
-一个开源的个人书签导航站，同时支持 **Cloudflare Workers**（推荐）与 **Cloudflare Pages**（+ D1）部署，内置公开/私有隔离、图标自动获取与网页端管理后台。
+一个开源、部署在 Cloudflare Workers + D1 上的个人书签导航站，支持公开/私有隔离、图标自动获取与网页端管理后台。
 
 [核心亮点](#highlights) · [快速部署](#deploy) · [域名与安全配置](#cloudflare) · [使用说明](#usage) · [常见问题](#faq)
 
@@ -21,7 +21,7 @@
 - **纯免费额度运行**：Workers + D1 免费计划即可承载，静态资源走 Static Assets 不计入 Worker 调用次数，支持本地首字母图标（0 图标请求），无需绑卡开 R2。
 - **公开 / 私有隔离**：`/` 访客页隐藏后台入口，私有分类与链接不向访客返回，`/admin` 登录后管理。
 - **免折腾图标与自动识别**：一键识别网页标题、描述与图标（子路径失败自动回退首页）；图标代理支持多级回退（DuckDuckGo → Google Favicon → 网页解析 → 安全父域名 → 首字母兜底）。
-- **双平台零本地环境部署**：支持 Fork 后用 GitHub Actions 一键部署 Workers（填 6 个 Secrets 自动建表），也支持 Cloudflare Pages 直连 Git 仓库部署。
+- **零本地环境部署**：Fork 仓库填 6 个 GitHub Secrets，点一次 Actions 自动建表上线。
 
 <div align="center">
   <img width="1853" height="915" alt="Cloudflare Worker Nav 预览" src="https://github.com/user-attachments/assets/3aae9fbc-b383-4fbf-8717-91513233e81a" />
@@ -66,7 +66,7 @@
 2. 进入 **Workers & Pages** → **D1 SQL Database**，创建名为 `nav-db` 的数据库（名称须保持为 `nav-db`，以匹配 `wrangler.toml.example` 和 GitHub Actions 自动建表命令）。
 3. 复制页面上的 **Database ID**（UUID 格式）备用。
 
-### 方式一：GitHub Actions 自动部署 Workers（推荐）
+### 方式一：GitHub Actions 自动部署（推荐）
 1. **Fork 本仓库**到你的 GitHub 账号下。
 2. **准备 Cloudflare 凭证**：
    - **API Token**：在 [API Tokens](https://dash.cloudflare.com/profile/api-tokens) 使用 `Edit Cloudflare Workers` 模板创建。
@@ -86,22 +86,7 @@
    - **首次部署**：在仓库 **Actions** → **Deploy Worker** → 点击 **Run workflow**（`init_db` 保持默认 `auto`，全新空库会自动执行 `migrations/0001_init.sql` 建表，已有数据不会覆盖）。
    - **后续更新**：推送代码到 `main` 分支即自动构建、类型检查、测试并部署。
 
-### 方式二：Cloudflare Pages 直连 GitHub 部署
-适合习惯直接在 Cloudflare 控制台连接仓库的用户（构建产物输出到 `dist/pages`，含 `_worker.js` 与自动生成的 `_routes.json`，不影响 Workers 部署）：
-
-1. **Fork 本仓库**到你的 GitHub 账号下。
-2. 进入 Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**，选择你的 Fork 仓库并填写构建配置：
-   - **Build command**：`npm run build:pages`
-   - **Build output directory**：`dist/pages`
-3. 首次自动构建完成后，按顺序完成以下 4 步（缺一步会报 `500`）：
-   1. 在项目 **Settings → Bindings** 添加 D1 数据库绑定：变量名填 **`DB`**，数据库选 `nav-db`。
-   2. 在 **Settings → Variables and Secrets** 添加环境变量 / 密钥：`PASSWORD`、`COOKIE_SECRET`、`TOKEN_SALT`。
-   3. **仅全新空库执行一次建表**：打开 D1 控制台的 `nav-db` → **Console**，粘贴执行 [migrations/0001_init.sql](migrations/0001_init.sql)（或本地执行 `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql`）。
-   4. 回到 Pages 项目 **Deployments**，点击最新记录右侧的 **Retry deployment（重试部署）**，让 D1 绑定与环境变量生效。
-
-> 说明：Pages Functions 与同账号 Workers 共享免费版每日 `100,000` 次请求额度（静态文件不限量不计入额度）；默认 `*.pages.dev` 域名不支持自定义 WAF 规则，绑定自定义域名后即可使用下方 WAF 模板。
-
-### 方式三：本地 Wrangler CLI 部署
+### 方式二：本地 Wrangler CLI 部署
 本地需安装 Node.js（建议 v20/v22+）：
 
 ```bash
@@ -119,12 +104,26 @@ cp wrangler.toml.example wrangler.toml
 # 4. 初始化远程数据库（仅全新空库执行，切勿对已有数据的库重复执行！）
 npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql
 
-# 5. 构建并部署（Workers）
+# 5. 构建并部署
 npm run deploy
 ```
 
-> 若希望通过 CLI 部署到 Cloudflare Pages，完成上述 1~4 步后执行：`npm run build:pages && npx wrangler pages deploy dist/pages`。
-> 首次本地部署后，请在 Cloudflare Dashboard → Workers & Pages → 对应项目 → **Settings** → **Variables and Secrets** 中添加 `PASSWORD`、`COOKIE_SECRET` 和 `TOKEN_SALT`（Pages 还需手动绑定 D1 变量名 `DB`）。
+> 首次本地部署后，请在 Cloudflare Dashboard → Workers & Pages → `cf-worker-nav` → **Settings** → **Variables and Secrets** 中添加 `PASSWORD`、`COOKIE_SECRET` 和 `TOKEN_SALT`。
+
+### 方式三：Cloudflare Pages 直连 GitHub 部署
+适合习惯直接在 Cloudflare 控制台连接仓库的用户（构建产物输出到 `dist/pages`，含 `_worker.js` 与自动生成的 `_routes.json`，不影响 Workers 部署）：
+
+1. **Fork 本仓库**到你的 GitHub 账号下。
+2. 进入 Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**，选择你的 Fork 仓库并填写构建配置：
+   - **Build command**：`npm run build:pages`
+   - **Build output directory**：`dist/pages`
+3. 首次自动构建完成后，按顺序完成以下 4 步（缺一步会报 `500`）：
+   1. 在项目 **Settings → Bindings** 添加 D1 数据库绑定：变量名填 **`DB`**，数据库选 `nav-db`。
+   2. 在 **Settings → Variables and Secrets** 添加环境变量 / 密钥：`PASSWORD`、`COOKIE_SECRET`、`TOKEN_SALT`。
+   3. **仅全新空库执行一次建表**：打开 D1 控制台的 `nav-db` → **Console**，粘贴执行 [migrations/0001_init.sql](migrations/0001_init.sql)（或本地执行 `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql`）。
+   4. 回到 Pages 项目 **Deployments**，点击最新记录右侧的 **Retry deployment（重试部署）**，让 D1 绑定与环境变量生效。
+
+> 说明：也支持本地 CLI 部署（`npm run build:pages && npx wrangler pages deploy dist/pages`）。Pages Functions 与同账号 Workers 共享免费版每日 `100,000` 次请求额度（静态文件不限量不计入额度）；默认 `*.pages.dev` 域名不支持自定义 WAF 规则，绑定自定义域名后即可使用下方 WAF 模板。
 
 ---
 
@@ -134,7 +133,7 @@ npm run deploy
 
 - **缓存配置**：在 **缓存（Caching）→ 配置（Configuration）** 中将 **浏览器缓存 TTL（Browser Cache TTL）** 设为 **`遵循现有标头（Respect Existing Headers）`**。无需额外配 Cache Rules 或 Page Rules，静态资源由 Workers Static Assets 返回，动态接口由代码内的 `caches.default` 处理。
 - **HTTPS 强制跳转**：在 **SSL/TLS → 边缘证书** 中开启 **「始终使用 HTTPS（Always Use HTTPS）」**，避免明文 `http://` 请求打进 Worker。
-- **可选：WAF 自定义规则模板**（仅绑定自定义域名且托管在 Cloudflare Zone 后生效，不适用于默认 `*.pages.dev` / `*.workers.dev`；在 **安全性 → WAF → 自定义规则** 新建规则，操作选 **阻止 / Block**，将 `nav.yourdomain.com` 换成你自己的域名）：
+- **可选：WAF 自定义规则模板**（**安全性 → WAF → 自定义规则**，操作选 **阻止 / Block**，将 `nav.yourdomain.com` 换成你自己的域名）：
 
 ```text
 (http.host eq "nav.yourdomain.com") and (

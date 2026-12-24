@@ -10,7 +10,7 @@
 ![Hono](https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
-An open-source personal bookmark startpage supporting both **Cloudflare Workers** (recommended) and **Cloudflare Pages** (+ D1), with public/private separation, smart icon fetching, and a built-in web admin panel.
+An open-source personal bookmark startpage built on Cloudflare Workers + D1, featuring public/private separation, smart icon fetching, and a built-in web admin panel.
 
 [Highlights](#highlights) · [Quick Deploy](#deploy) · [Cloudflare Setup](#cloudflare) · [Usage](#usage) · [FAQ](#faq)
 
@@ -21,7 +21,7 @@ An open-source personal bookmark startpage supporting both **Cloudflare Workers*
 - **Runs on the Free Tier**: Uses Cloudflare Workers + D1 free quotas. Static files are served via Workers Static Assets (zero Worker invocations), with optional inline letter icons (zero icon requests) and no R2 billing setup required.
 - **Public / Private Isolation**: `/` hides the login entry and never returns private categories or links to guests; sign in at `/admin` to manage everything.
 - **Smart Icon & Metadata Fetching**: One-click title/description/icon detection (falls back to the site homepage if a subpath fails or redirects to login). Icon proxying falls back through DuckDuckGo → Google Favicon → HTML/manifest → safe parent domain → letter SVG.
-- **Zero Local Setup to Deploy**: Fork and deploy to Workers via GitHub Actions (6 Secrets + automatic D1 init), or connect the fork directly in Cloudflare Pages.
+- **Zero Local Setup to Deploy**: Fork the repo, add 6 GitHub Secrets, and trigger GitHub Actions once to initialize D1 and deploy.
 
 <div align="center">
   <img width="1853" height="915" alt="Cloudflare Worker Nav preview" src="https://github.com/user-attachments/assets/3aae9fbc-b383-4fbf-8717-91513233e81a" />
@@ -66,7 +66,7 @@ An open-source personal bookmark startpage supporting both **Cloudflare Workers*
 2. Go to **Workers & Pages** → **D1 SQL Database** and create a database named `nav-db` (keep the name as `nav-db` to match `wrangler.toml.example` and the GitHub Actions init step).
 3. Copy the **Database ID** (UUID format).
 
-### Option 1: GitHub Actions for Workers (Recommended)
+### Option 1: GitHub Actions (Recommended)
 1. **Fork this repository** to your GitHub account.
 2. **Prepare Cloudflare credentials**:
    - **API Token**: Create one at [API Tokens](https://dash.cloudflare.com/profile/api-tokens) using the `Edit Cloudflare Workers` template.
@@ -86,22 +86,7 @@ An open-source personal bookmark startpage supporting both **Cloudflare Workers*
    - **First deploy**: Go to **Actions** → **Deploy Worker** → **Run workflow** (leave `init_db` as `auto`; an empty database automatically runs `migrations/0001_init.sql` without overwriting existing data).
    - **Updates**: Pushing to `main` automatically builds, typechecks, tests, and deploys.
 
-### Option 2: Cloudflare Pages (Connect Git Directly)
-Ideal if you prefer connecting your fork directly in the Cloudflare Dashboard (outputs `_worker.js` + auto-generated `_routes.json` to `dist/pages` without affecting the Workers setup):
-
-1. **Fork this repository** to your GitHub account.
-2. Go to Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**, pick your fork, and set:
-   - **Build command**: `npm run build:pages`
-   - **Build output directory**: `dist/pages`
-3. After the first automatic build finishes, complete these 4 steps (otherwise requests return `500`):
-   1. Under **Settings → Bindings**, bind your D1 database with variable name **`DB`** → `nav-db`.
-   2. Under **Settings → Variables and Secrets**, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT`.
-   3. **Initialize schema once (empty DB only)**: open `nav-db` → **Console** in the D1 dashboard and run [migrations/0001_init.sql](migrations/0001_init.sql) (or run `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql` locally).
-   4. Open **Deployments** in your Pages project and click **Retry deployment** so the new D1 binding and environment variables take effect.
-
-> Note: Pages Functions share the same free-tier `100,000` req/day quota as Workers (static assets are free and unlimited). Custom WAF rules only apply after attaching a custom domain (not on default `*.pages.dev`).
-
-### Option 3: Local Wrangler CLI
+### Option 2: Local Wrangler CLI
 Requires Node.js (v20/v22+ recommended):
 
 ```bash
@@ -119,12 +104,26 @@ cp wrangler.toml.example wrangler.toml
 # 4. Initialize remote database (fresh empty DB only — do NOT re-run on existing data!)
 npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql
 
-# 5. Build and deploy (Workers)
+# 5. Build and deploy
 npm run deploy
 ```
 
-> To deploy to Cloudflare Pages via CLI after steps 1–4, run: `npm run build:pages && npx wrangler pages deploy dist/pages`.
-> After your first local deploy, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT` under **Workers & Pages** → your project → **Settings** → **Variables and Secrets** (for Pages, also bind D1 as `DB`).
+> After your first local deploy, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT` under **Workers & Pages** → `cf-worker-nav` → **Settings** → **Variables and Secrets**.
+
+### Option 3: Cloudflare Pages (Connect Git Directly)
+Ideal if you prefer connecting your fork directly in the Cloudflare Dashboard (outputs `_worker.js` + auto-generated `_routes.json` to `dist/pages` without affecting the Workers setup):
+
+1. **Fork this repository** to your GitHub account.
+2. Go to Cloudflare Dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**, pick your fork, and set:
+   - **Build command**: `npm run build:pages`
+   - **Build output directory**: `dist/pages`
+3. After the first automatic build finishes, complete these 4 steps (otherwise requests return `500`):
+   1. Under **Settings → Bindings**, bind your D1 database with variable name **`DB`** → `nav-db`.
+   2. Under **Settings → Variables and Secrets**, add `PASSWORD`, `COOKIE_SECRET`, and `TOKEN_SALT`.
+   3. **Initialize schema once (empty DB only)**: open `nav-db` → **Console** in the D1 dashboard and run [migrations/0001_init.sql](migrations/0001_init.sql) (or run `npx wrangler d1 execute nav-db --remote --file=migrations/0001_init.sql` locally).
+   4. Open **Deployments** in your Pages project and click **Retry deployment** so the new D1 binding and environment variables take effect.
+
+> Note: Local CLI deploy is also supported (`npm run build:pages && npx wrangler pages deploy dist/pages`). Pages Functions share the same free-tier `100,000` req/day quota as Workers (static assets are free and unlimited). Custom WAF rules only apply after attaching a custom domain (not on default `*.pages.dev`).
 
 ---
 
@@ -134,7 +133,7 @@ npm run deploy
 
 - **Caching**: Under **Caching → Configuration**, set **Browser Cache TTL** to **`Respect Existing Headers`**. No extra Cache Rules or Page Rules are needed—static assets are served directly by Workers Static Assets and dynamic routes use `caches.default`.
 - **Force HTTPS**: Under **SSL/TLS → Edge Certificates**, enable **Always Use HTTPS** so plain HTTP redirects at the edge instead of hitting the Worker.
-- **Optional WAF Custom Rule Template** (requires a custom domain on a Cloudflare Zone; does not apply to default `*.pages.dev` / `*.workers.dev` — under **Security → WAF → Custom rules**, Action: **Block**, replace `nav.yourdomain.com` with your domain):
+- **Optional WAF Custom Rule Template** (**Security → WAF → Custom rules**, Action: **Block**, replace `nav.yourdomain.com` with your domain):
 
 ```text
 (http.host eq "nav.yourdomain.com") and (
