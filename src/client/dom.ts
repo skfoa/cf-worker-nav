@@ -53,7 +53,7 @@ export function openModal(title: string, bodyHtml: string): void {
   modalTitle.style.display = ''
   modalTitle.textContent = title
   modalBody.innerHTML = bodyHtml
-  modal.showModal()
+  if (!modal.open) modal.showModal()
 }
 
 export function closeAppModal(): void {
@@ -86,7 +86,7 @@ export function sysConfirm(text: string, onConfirm: () => void): void {
     onConfirm()
   })
 
-  modal.showModal()
+  if (!modal.open) modal.showModal()
 }
 
 export function sysAlert(text: string): void {
@@ -105,7 +105,7 @@ export function sysAlert(text: string): void {
     modal.close()
   })
 
-  modal.showModal()
+  if (!modal.open) modal.showModal()
 }
 
 export function formatDateUtc8(input: number | string): string {

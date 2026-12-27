@@ -653,95 +653,6 @@ describe('Client DOM & Icon fallback', () => {
     expect(toasts[toasts.length - 1] || '').toContain('加载中')
   })
 
-  it('uses passive touchstart and does not swallow modal button clicks after mobile long-press', async () => {
-    const listeners: Record<string, Array<{ fn: (e: unknown) => void; opts?: unknown }>> = {}
-    ;(globalThis as Record<string, unknown>).window = {
-      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
-      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
-    }
-    ;(globalThis as Record<string, unknown>).localStorage = { getItem: () => null, setItem() {} }
-    ;(globalThis as Record<string, unknown>).document = {
-      activeElement: null,
-      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
-        ;(listeners[type] ||= []).push({ fn, opts })
-      },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    }
-
-    const { navState, runtime } = await import('../../src/client/state')
-    const { initEvents } = await import('../../src/client/events')
-    navState.data = [
-      {
-        id: 1,
-        title: 'Cat',
-        sort_order: 0,
-        is_private: 0,
-        created_at: 1,
-        updated_at: 1,
-        items: [
-          {
-            id: 10,
-            category_id: 1,
-            title: 'A',
-            url: 'https://a.example.com',
-            description: '',
-            icon: '',
-            sort_order: 0,
-            is_private: 0,
-            visits: 0,
-            created_at: 1,
-            updated_at: 1,
-          },
-        ],
-      },
-    ]
-    runtime.isAdmin = true
-    runtime.batchMode = false
-    runtime.sortMode = false
-
-    initEvents()
-
-    const touchstartEntry = listeners.touchstart?.[0]
-    expect(touchstartEntry?.opts).toEqual({ passive: true })
-
-    const origST = globalThis.setTimeout
-    let lpCb: (() => void) | null = null
-    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-      if (ms === 500) lpCb = fn
-      return 1 as unknown as ReturnType<typeof setTimeout>
-    }) as typeof setTimeout
-    const fakeCard = { dataset: { linkId: '10' }, closest: (s: string) => (s === '.link-card' ? fakeCard : null) }
-    try {
-      touchstartEntry?.fn({ target: fakeCard, preventDefault() {} })
-      if (lpCb) (lpCb as () => void)()
-    } finally {
-      globalThis.setTimeout = origST
-    }
-
-    const captureClick = listeners.click?.find((entry) => entry.opts === true || (entry.opts as { capture?: boolean })?.capture)
-    let modalBtnStopped = false
-    captureClick?.fn({
-      target: { id: 'act-edit', closest: () => null },
-      preventDefault() {},
-      stopPropagation() {
-        modalBtnStopped = true
-      },
-    })
-    expect(modalBtnStopped).toBe(false)
-
-    // 紧接着长按卡片自身的合成 click 应被拦截
-    let cardClickStopped = false
-    captureClick?.fn({
-      target: fakeCard,
-      preventDefault() {},
-      stopPropagation() {
-        cardClickStopped = true
-      },
-    })
-    expect(cardClickStopped).toBe(true)
-  })
-
   it('binds mouse hover dropdown on touchscreen laptops (hover: hover & pointer: fine with maxTouchPoints > 0)', async () => {
     vi.resetModules()
     const scrollEvents: string[] = []
@@ -941,19 +852,124 @@ describe('Client DOM & Icon fallback', () => {
       ;(globalThis as Record<string, unknown>).HTMLTextAreaElement = origTextArea
     }
   })
+})
 
-  it('suppresses trailing click on long-pressed card even after holding >= 900ms without swallowing other cards or short taps', async () => {
+describe('Client interaction & state regression guards', () => {
+  const mkLink = (id: number, overrides: Record<string, unknown> = {}) => ({
+    id,
+    category_id: 1,
+    title: `Link${id}`,
+    url: `https://link-${id}.example.com`,
+    description: '',
+    icon: '',
+    sort_order: 0,
+    is_private: 0,
+    visits: 0,
+    created_at: 1,
+    updated_at: 1,
+    ...overrides,
+  })
+  const mkCat = (id: number, title: string, items: ReturnType<typeof mkLink>[] = [], extra: Record<string, unknown> = {}) => ({
+    id,
+    title,
+    sort_order: 0,
+    is_private: 0,
+    created_at: 1,
+    updated_at: 1,
+    items,
+    ...extra,
+  })
+  const mkClassList = (initial: string[] = []) => {
+    const set = new Set(initial)
+    return {
+      add: (...cls: string[]) => cls.forEach((c) => set.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => set.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        const on = force === undefined ? !set.has(c) : force
+        if (on) set.add(c)
+        else set.delete(c)
+        return on
+      },
+      contains: (c: string) => set.has(c),
+    }
+  }
+  const mkCard = (id: number) => {
+    const card = {
+      dataset: { linkId: String(id) },
+      closest: (sel: string) =>
+        sel.split(',').some((s) => s.trim() === '.link-card' || s.trim() === '.link-card[data-link-id]') ? card : null,
+    }
+    return card
+  }
+  const mkEventBus = () => {
+    const capture: Record<string, Array<{ fn: (e: unknown) => void; opts?: unknown }>> = {}
+    const bubble: Record<string, Array<{ fn: (e: unknown) => void; opts?: unknown }>> = {}
+    return {
+      capture,
+      bubble,
+      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+        const isCap = opts === true || Boolean((opts as { capture?: boolean } | undefined)?.capture)
+        ;(isCap ? capture : bubble)[type] ||= []
+        ;(isCap ? capture : bubble)[type].push({ fn, opts })
+      },
+      dispatch: (type: string, target: unknown) => {
+        const ev = {
+          target,
+          defaultPrevented: false,
+          stopped: false,
+          preventDefault() {
+            this.defaultPrevented = true
+          },
+          stopPropagation() {
+            this.stopped = true
+          },
+        }
+        for (const entry of capture[type] || []) {
+          entry.fn(ev)
+          if (ev.stopped) return ev
+        }
+        for (const entry of bubble[type] || []) entry.fn(ev)
+        return ev
+      },
+    }
+  }
+  const mkStorage = (init: Record<string, string> = {}) => {
+    const map = new Map(Object.entries(init))
+    return {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, String(v)),
+    }
+  }
+  const mkSpecDialog = () => ({
+    open: false,
+    showModal() {
+      if (this.open) throw Object.assign(new Error('already open'), { name: 'InvalidStateError' })
+      this.open = true
+    },
+    close() {
+      this.open = false
+    },
+  })
+  const setupGlobals = (doc: Record<string, unknown>, storage: Record<string, string> = {}) => {
+    ;(globalThis as Record<string, unknown>).localStorage = mkStorage(storage)
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = doc
+  }
+
+  it('uses passive touchstart, preserves modal clicks, and suppresses trailing long-press clicks even after >= 900ms', async () => {
     vi.resetModules()
     const origNow = Date.now
-    const origSetTimeout = globalThis.setTimeout
-    const origClearTimeout = globalThis.clearTimeout
-
+    const origST = globalThis.setTimeout
+    const origCT = globalThis.clearTimeout
     let now = 10000
     Date.now = () => now
     const timers = new Map<number, { fn: () => void; ms: number }>()
-    let nextTimerId = 1
+    let tid = 1
     globalThis.setTimeout = ((fn: () => void, ms?: number) => {
-      const id = nextTimerId++
+      const id = tid++
       timers.set(id, { fn, ms: ms ?? 0 })
       return id as unknown as ReturnType<typeof setTimeout>
     }) as typeof setTimeout
@@ -961,349 +977,177 @@ describe('Client DOM & Icon fallback', () => {
       if (id !== undefined) timers.delete(id as unknown as number)
     }) as typeof clearTimeout
 
-    const captureListeners: Record<string, Array<(e: unknown) => void>> = {}
-    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
-    const visitCalls: Array<{ url: string; body: string }> = []
-    const storage = new Map<string, string>()
-
+    const visitBodies: string[] = []
     globalThis.fetch = vi.fn(async (url: RequestInfo | URL, opts?: RequestInit) => {
-      if (String(url) === '/api/visit') {
-        visitCalls.push({ url: String(url), body: String(opts?.body || '') })
-      }
+      if (String(url) === '/api/visit') visitBodies.push(String(opts?.body || ''))
       return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
     }) as typeof fetch
-    ;(globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storage.set(k, String(v))
-      },
-    }
-    ;(globalThis as Record<string, unknown>).window = {
-      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
-      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
-    }
-    ;(globalThis as Record<string, unknown>).document = {
-      activeElement: null,
-      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
-        const isCapture = opts === true || Boolean((opts as { capture?: boolean } | undefined)?.capture)
-        const bag = isCapture ? captureListeners : bubbleListeners
-        ;(bag[type] ||= []).push(fn)
-      },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    }
+    const bus = mkEventBus()
+    setupGlobals({ activeElement: null, addEventListener: bus.addEventListener, querySelector: () => null, querySelectorAll: () => [] })
 
-    const dispatch = (type: string, ev: { target: unknown }) => {
-      const event = {
-        ...ev,
-        defaultPrevented: false,
-        stopped: false,
-        preventDefault() {
-          this.defaultPrevented = true
-        },
-        stopPropagation() {
-          this.stopped = true
-        },
-      }
-      for (const fn of captureListeners[type] || []) {
-        fn(event)
-        if (event.stopped) return event
-      }
-      for (const fn of bubbleListeners[type] || []) {
-        fn(event)
-      }
-      return event
-    }
-
-    const makeCard = (id: number) => {
-      const card = {
-        dataset: { linkId: String(id) },
-        closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
-      }
-      return card
+    const fireLongPress = () => {
+      const entry = Array.from(timers.entries()).find(([, t]) => t.ms === 500)
+      if (!entry) throw new Error('expected 500ms long-press timer')
+      timers.delete(entry[0])
+      entry[1].fn()
     }
 
     try {
       const { navState, runtime } = await import('../../src/client/state')
       const { initEvents } = await import('../../src/client/events')
       const { bindVisitTracking, clearVisitCooldown } = await import('../../src/client/visit')
-
-      navState.data = [
-        {
-          id: 1,
-          title: 'Cat',
-          sort_order: 0,
-          is_private: 0,
-          created_at: 1,
-          updated_at: 1,
-          items: [
-            {
-              id: 10,
-              category_id: 1,
-              title: 'A',
-              url: 'https://a.example.com',
-              description: '',
-              icon: '',
-              sort_order: 0,
-              is_private: 0,
-              visits: 0,
-              created_at: 1,
-              updated_at: 1,
-            },
-            {
-              id: 11,
-              category_id: 1,
-              title: 'B',
-              url: 'https://b.example.com',
-              description: '',
-              icon: '',
-              sort_order: 1,
-              is_private: 0,
-              visits: 0,
-              created_at: 1,
-              updated_at: 1,
-            },
-          ],
-        },
-      ]
+      navState.data = [mkCat(1, 'Cat', [mkLink(10), mkLink(11)])]
       runtime.isAdmin = true
       runtime.batchMode = false
       runtime.sortMode = false
 
       initEvents()
       bindVisitTracking()
+      expect(bus.bubble.touchstart?.[0]?.opts).toEqual({ passive: true })
 
-      const cardA = makeCard(10)
-      const cardB = makeCard(11)
+      const cardA = mkCard(10)
+      const cardB = mkCard(11)
 
-      const firePendingLongPress = () => {
-        const entry = Array.from(timers.entries()).find(([, t]) => t.ms === 500)
-        if (!entry) throw new Error('expected 500ms long-press timer')
-        timers.delete(entry[0])
-        entry[1].fn()
-      }
-
-      // Bug case A: hold >= 900ms (500ms timer fires, slight touchmove, lift at 950ms, synthetic click at 1000ms)
+      // Hold >= 900ms with micro touchmove + modal button click before lifting finger
       now = 10000
-      dispatch('touchstart', { target: cardA })
+      bus.dispatch('touchstart', cardA)
       now = 10500
-      firePendingLongPress()
+      fireLongPress()
+      expect(bus.dispatch('click', { id: 'act-edit', closest: () => null }).stopped).toBe(false)
       now = 10700
-      dispatch('touchmove', { target: cardA })
+      bus.dispatch('touchmove', cardA)
       now = 10950
-      dispatch('touchend', { target: cardA })
+      bus.dispatch('touchend', cardA)
       now = 11000
-      const heldClick = dispatch('click', { target: cardA })
-      expect(heldClick.defaultPrevented).toBe(true)
-      expect(heldClick.stopped).toBe(true)
-      expect(visitCalls).toHaveLength(0)
+      const held = bus.dispatch('click', cardA)
+      expect(held.defaultPrevented).toBe(true)
+      expect(held.stopped).toBe(true)
+      expect(visitBodies).toHaveLength(0)
 
-      // Control 1: clicking a different card immediately after long-pressing cardA is not swallowed
+      // Clicking a different card right after long-press is not swallowed
       now = 15000
-      dispatch('touchstart', { target: cardA })
+      bus.dispatch('touchstart', cardA)
       now = 15500
-      firePendingLongPress()
+      fireLongPress()
       now = 15600
-      dispatch('touchend', { target: cardA })
+      bus.dispatch('touchend', cardA)
       now = 15700
-      const otherClick = dispatch('click', { target: cardB })
-      expect(otherClick.defaultPrevented).toBe(false)
-      expect(visitCalls).toHaveLength(1)
-      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 11 }))
+      expect(bus.dispatch('click', cardB).defaultPrevented).toBe(false)
+      expect(visitBodies).toEqual([JSON.stringify({ id: 11 })])
 
-      // Control 2: short tap (< 500ms) on cardA still records visit
-      visitCalls.length = 0
+      // Short tap (< 500ms) records visit
+      visitBodies.length = 0
       clearVisitCooldown(10)
       now = 20000
-      dispatch('touchstart', { target: cardA })
+      bus.dispatch('touchstart', cardA)
       now = 20120
-      dispatch('touchend', { target: cardA })
+      bus.dispatch('touchend', cardA)
       now = 20140
-      dispatch('click', { target: cardA })
-      expect(visitCalls).toHaveLength(1)
-      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 10 }))
+      bus.dispatch('click', cardA)
+      expect(visitBodies).toEqual([JSON.stringify({ id: 10 })])
 
-      // Control 3: touchcancel after long-press suppresses trailing synthetic click, then expires after 600ms
-      visitCalls.length = 0
+      // touchcancel suppresses trailing click, then expires after 600ms
+      visitBodies.length = 0
       clearVisitCooldown(10)
       now = 30000
-      dispatch('touchstart', { target: cardA })
+      bus.dispatch('touchstart', cardA)
       now = 30500
-      firePendingLongPress()
+      fireLongPress()
       now = 30800
-      dispatch('touchcancel', { target: cardA })
+      bus.dispatch('touchcancel', cardA)
       now = 30850
-      const canceledTrailingClick = dispatch('click', { target: cardA })
-      expect(canceledTrailingClick.defaultPrevented).toBe(true)
-      expect(visitCalls).toHaveLength(0)
-
+      expect(bus.dispatch('click', cardA).defaultPrevented).toBe(true)
+      expect(visitBodies).toHaveLength(0)
       now = 31500
-      const freshClick = dispatch('click', { target: cardA })
-      expect(freshClick.defaultPrevented).toBe(false)
-      expect(visitCalls).toHaveLength(1)
-      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 10 }))
+      expect(bus.dispatch('click', cardA).defaultPrevented).toBe(false)
+      expect(visitBodies).toEqual([JSON.stringify({ id: 10 })])
     } finally {
       Date.now = origNow
-      globalThis.setTimeout = origSetTimeout
-      globalThis.clearTimeout = origClearTimeout
+      globalThis.setTimeout = origST
+      globalThis.clearTimeout = origCT
     }
   })
 
-  it('guards .link-card-actions container in both SSR/CSR markup and click/visit handlers', async () => {
+  it('guards .link-card-actions container and blocks card navigation in sort mode while keeping edit working', async () => {
     vi.resetModules()
-    const captureListeners: Record<string, Array<(e: unknown) => void>> = {}
-    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
-    const visitCalls: Array<{ url: string; body: string }> = []
-    const storage = new Map<string, string>()
-
+    const visitBodies: string[] = []
     globalThis.fetch = vi.fn(async (url: RequestInfo | URL, opts?: RequestInit) => {
-      if (String(url) === '/api/visit') {
-        visitCalls.push({ url: String(url), body: String(opts?.body || '') })
-      }
+      if (String(url) === '/api/visit') visitBodies.push(String(opts?.body || ''))
       return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
     }) as typeof fetch
-    ;(globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storage.set(k, String(v))
-      },
-    }
-    ;(globalThis as Record<string, unknown>).window = {
-      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
-      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
-    }
-    ;(globalThis as Record<string, unknown>).document = {
-      activeElement: null,
-      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
-        const isCapture = opts === true || Boolean((opts as { capture?: boolean } | undefined)?.capture)
-        const bag = isCapture ? captureListeners : bubbleListeners
-        ;(bag[type] ||= []).push(fn)
-      },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    }
 
-    const dispatch = (type: string, ev: { target: unknown }) => {
-      const event = {
-        ...ev,
-        defaultPrevented: false,
-        stopped: false,
-        preventDefault() {
-          this.defaultPrevented = true
-        },
-        stopPropagation() {
-          this.stopped = true
-        },
-      }
-      for (const fn of captureListeners[type] || []) {
-        fn(event)
-        if (event.stopped) return event
-      }
-      for (const fn of bubbleListeners[type] || []) {
-        fn(event)
-      }
-      return event
-    }
+    const appModal = mkSpecDialog()
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const bus = mkEventBus()
+    setupGlobals({
+      activeElement: null,
+      addEventListener: bus.addEventListener,
+      querySelector: (sel: string) => {
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return { style: {} }
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return { innerHTML: '' }
+        return null
+      },
+      querySelectorAll: () => [],
+    })
 
     const { LinkCard } = await import('../../src/components/LinkCard')
     const { linkCardHtml } = await import('../../src/client/render')
-    const { runtime } = await import('../../src/client/state')
+    const { navState, runtime } = await import('../../src/client/state')
     const { initEvents } = await import('../../src/client/events')
     const { bindVisitTracking } = await import('../../src/client/visit')
 
+    const link = mkLink(42, { title: 'Example', url: 'https://example.com' })
+    navState.data = [mkCat(1, 'Cat', [link])]
     runtime.isAdmin = true
     runtime.batchMode = false
     runtime.sortMode = false
 
-    const sampleLink = {
-      id: 42,
-      category_id: 1,
-      title: 'Example',
-      url: 'https://example.com',
-      description: '',
-      icon: '',
-      sort_order: 0,
-      is_private: 0,
-      visits: 0,
-      created_at: 1,
-      updated_at: 1,
-    }
-
-    expect(String(LinkCard({ link: sampleLink, isAdmin: true }))).toContain('link-card-actions')
-    expect(linkCardHtml(sampleLink)).toContain('link-card-actions')
+    expect(String(LinkCard({ link, isAdmin: true }))).toContain('link-card-actions')
+    expect(linkCardHtml(link)).toContain('link-card-actions')
 
     initEvents()
     bindVisitTracking()
 
-    const card = {
-      dataset: { linkId: '42' },
-      closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
-    }
+    const card = mkCard(42)
     const actionsWrapper = {
-      dataset: {},
       closest: (sel: string) => {
         const parts = sel.split(',').map((s) => s.trim())
         if (parts.includes('.link-card-actions')) return actionsWrapper
-        if (parts.includes('.link-card')) return card
-        return null
+        return parts.includes('.link-card') ? card : null
+      },
+    }
+    const editBtn = {
+      dataset: { linkId: '42' },
+      closest: (sel: string) => {
+        const parts = sel.split(',').map((s) => s.trim())
+        if (parts.includes('.edit-link-btn')) return editBtn
+        return parts.includes('.link-card') || parts.includes('.link-card[data-link-id]') ? card : null
       },
     }
 
-    const wrapperClick = dispatch('click', { target: actionsWrapper })
-    expect(wrapperClick.defaultPrevented).toBe(true)
-    expect(visitCalls).toHaveLength(0)
+    expect(bus.dispatch('click', actionsWrapper).defaultPrevented).toBe(true)
+    expect(visitBodies).toHaveLength(0)
+    expect(bus.dispatch('click', card).defaultPrevented).toBe(false)
+    expect(visitBodies).toEqual([JSON.stringify({ id: 42 })])
 
-    const cardClick = dispatch('click', { target: card })
-    expect(cardClick.defaultPrevented).toBe(false)
-    expect(visitCalls).toHaveLength(1)
-    expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 42 }))
+    runtime.sortMode = true
+    expect(bus.dispatch('click', card).defaultPrevented).toBe(true)
+    expect(bus.dispatch('click', editBtn).defaultPrevented).toBe(true)
+    expect(appModal.open).toBe(true)
+    expect(modalTitle.textContent).toBe('编辑链接')
+    runtime.sortMode = false
+    expect(bus.dispatch('click', card).defaultPrevented).toBe(false)
   })
 
   it('syncs in-memory navState visits optimistically across virtual/nested categories and safely rolls back on failure', async () => {
     vi.resetModules()
-    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
-    const storage = new Map<string, string>()
-
-    let fetchHandler: (url: RequestInfo | URL, opts?: RequestInit) => Promise<Response> = async () =>
-      new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
-    globalThis.fetch = vi.fn((url: RequestInfo | URL, opts?: RequestInit) => fetchHandler(url, opts)) as typeof fetch
-    ;(globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storage.set(k, String(v))
-      },
-    }
-    ;(globalThis as Record<string, unknown>).window = {
-      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
-      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
-    }
-    ;(globalThis as Record<string, unknown>).document = {
-      addEventListener: (type: string, fn: (e: unknown) => void) => {
-        ;(bubbleListeners[type] ||= []).push(fn)
-      },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    }
-
-    const dispatchClick = (card: unknown) => {
-      const event = {
-        target: card,
-        defaultPrevented: false,
-        preventDefault() {
-          this.defaultPrevented = true
-        },
-        stopPropagation() {},
-      }
-      for (const fn of bubbleListeners.click || []) fn(event)
-    }
-    const makeCard = (id: number) => {
-      const card = {
-        dataset: { linkId: String(id) },
-        closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
-      }
-      return card
-    }
-    const flushMicrotasks = async () => {
+    const bus = mkEventBus()
+    let fetchImpl: () => Promise<Response> = async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    globalThis.fetch = vi.fn(() => fetchImpl()) as typeof fetch
+    setupGlobals({ addEventListener: bus.addEventListener, querySelector: () => null, querySelectorAll: () => [] })
+    const flush = async () => {
       await Promise.resolve()
       await Promise.resolve()
       await new Promise((r) => setTimeout(r, 0))
@@ -1312,84 +1156,229 @@ describe('Client DOM & Icon fallback', () => {
     const { navState, runtime } = await import('../../src/client/state')
     const { bindVisitTracking, clearVisitCooldown } = await import('../../src/client/visit')
 
-    const link10 = {
-      id: 10,
-      category_id: 1,
-      title: 'Ten',
-      url: 'https://ten.example.com',
-      description: '',
-      icon: '',
-      sort_order: 0,
-      is_private: 0,
-      visits: 0,
-      created_at: 1,
-      updated_at: 1,
-    }
-    const copyOfLink10 = { ...link10 }
-    const link20 = {
-      id: 20,
-      category_id: 2,
-      title: 'Twenty',
-      url: 'https://twenty.example.com',
-      description: '',
-      icon: '',
-      sort_order: 0,
-      is_private: 0,
-      visits: 2,
-      created_at: 1,
-      updated_at: 1,
-    }
-
+    const link10 = mkLink(10)
+    const copy10 = { ...link10 }
+    const link20 = mkLink(20, { category_id: 2, visits: 2 })
     navState.data = [
-      { id: -1, title: '🔥 常用推荐', sort_order: -999, is_private: 1, created_at: 0, updated_at: 0, items: [copyOfLink10] },
-      {
-        id: 1,
-        title: 'Parent',
-        sort_order: 0,
-        is_private: 0,
-        created_at: 1,
-        updated_at: 1,
-        items: [link10],
-        children: [{ id: 2, parent_id: 1, title: 'Child', sort_order: 1, is_private: 0, created_at: 1, updated_at: 1, items: [link20] }],
-      },
+      mkCat(-1, '🔥 常用推荐', [copy10], { sort_order: -999, is_private: 1 }),
+      mkCat(1, 'Parent', [link10], { children: [mkCat(2, 'Child', [link20], { parent_id: 1 })] }),
     ]
     runtime.isAdmin = true
     runtime.batchMode = false
     runtime.sortMode = false
     bindVisitTracking()
 
-    // 1. 200 OK updates both normal and virtual category copies synchronously
-    dispatchClick(makeCard(10))
+    bus.dispatch('click', mkCard(10))
     expect(link10.visits).toBe(1)
-    expect(copyOfLink10.visits).toBe(1)
-    await flushMicrotasks()
+    expect(copy10.visits).toBe(1)
+    await flush()
     expect(link10.visits).toBe(1)
-    expect(copyOfLink10.visits).toBe(1)
+    expect(copy10.visits).toBe(1)
 
-    // 2. Non-OK response increments optimistically then rolls back
-    fetchHandler = async () => new Response('err', { status: 500 })
-    dispatchClick(makeCard(20))
+    fetchImpl = async () => new Response('err', { status: 500 })
+    bus.dispatch('click', mkCard(20))
     expect(link20.visits).toBe(3)
-    await flushMicrotasks()
+    await flush()
     expect(link20.visits).toBe(2)
 
-    // 3. Deferred rejection after navState.data replacement does not corrupt fresh data
     clearVisitCooldown(20)
     let rejectDeferred!: (err: Error) => void
-    fetchHandler = () =>
-      new Promise<Response>((_, reject) => {
-        rejectDeferred = reject
-      })
-    dispatchClick(makeCard(20))
+    fetchImpl = () => new Promise<Response>((_, rej) => (rejectDeferred = rej))
+    bus.dispatch('click', mkCard(20))
     expect(link20.visits).toBe(3)
-
-    const freshLink20 = { ...link20, visits: 9 }
-    navState.data = [
-      { id: 1, title: 'Fresh', sort_order: 0, is_private: 0, created_at: 1, updated_at: 1, items: [freshLink20] },
-    ]
+    const fresh20 = { ...link20, visits: 9 }
+    navState.data = [mkCat(1, 'Fresh', [fresh20])]
     rejectDeferred(new Error('network down'))
-    await flushMicrotasks()
-    expect(freshLink20.visits).toBe(9)
+    await flush()
+    expect(fresh20.visits).toBe(9)
+  })
+
+  it('guards showModal on already-open dialogs across action->edit, category edit, logs pagination, and sysAlert', async () => {
+    vi.resetModules()
+    const appModal = mkSpecDialog()
+    const sysModal = mkSpecDialog()
+    const modalTitle = { textContent: '', style: {} as Record<string, string> }
+    const toasts: string[] = []
+    const actEdit: Array<() => void> = []
+    const catEdit: Array<(this: unknown) => void> = []
+    const logsAll: Array<() => void> = []
+    const logsBrief: Array<() => void> = []
+    const editFormEvents: string[] = []
+    const editCatEvents: string[] = []
+    const catEditBtn = { dataset: { catId: '1' }, addEventListener: (_t: string, fn: (this: unknown) => void) => catEdit.push(fn) }
+
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ logs: [], total: 0 }), { status: 200 })) as typeof fetch
+    setupGlobals({
+      createElement: () => ({ className: '', textContent: '', remove() {} }),
+      querySelector: (sel: string) => {
+        if (sel === '#app-modal') return appModal
+        if (sel === '#app-modal .modal-box') return { style: {} }
+        if (sel === '#modal-title') return modalTitle
+        if (sel === '#modal-body') return { innerHTML: '' }
+        if (sel === '#sys-modal') return sysModal
+        if (sel === '#sys-modal-title' || sel === '#sys-modal-body') return { textContent: '' }
+        if (sel === '#sys-modal-cancel') return { classList: mkClassList() }
+        if (sel === '#sys-modal-confirm') {
+          return { textContent: '', parentNode: { replaceChild: (n: unknown) => n }, cloneNode: () => ({ textContent: '', addEventListener() {} }) }
+        }
+        if (sel === '#act-edit') return { addEventListener: (_t: string, fn: () => void) => actEdit.push(fn) }
+        if (sel === '#edit-form') return { elements: { namedItem: () => null }, querySelector: () => null, addEventListener: (t: string) => editFormEvents.push(t) }
+        if (sel === '#edit-cat-form') return { elements: { namedItem: () => null }, addEventListener: (t: string) => editCatEvents.push(t) }
+        if (sel === '#btn-logs-all') return { addEventListener: (_t: string, fn: () => void) => logsAll.push(fn) }
+        if (sel === '#btn-logs-brief') return { addEventListener: (_t: string, fn: () => void) => logsBrief.push(fn) }
+        if (sel === '#toast-container') return { appendChild: (el: { textContent: string }) => toasts.push(el.textContent) }
+        return null
+      },
+      querySelectorAll: (sel: string) => (sel === '.cat-edit-btn' ? [catEditBtn] : []),
+    })
+
+    const { navState } = await import('../../src/client/state')
+    const { showAddCatModal, showLinkActionModal, showLogsModal } = await import('../../src/client/modals')
+    const { sysAlert } = await import('../../src/client/dom')
+    navState.data = [mkCat(1, 'Tools')]
+
+    showLinkActionModal(mkLink(10))
+    expect(() => actEdit[0]?.()).not.toThrow()
+    expect(modalTitle.textContent).toBe('编辑链接')
+    expect(editFormEvents).toContain('submit')
+
+    appModal.close()
+    showAddCatModal()
+    expect(() => catEdit[0]?.call(catEditBtn)).not.toThrow()
+    expect(modalTitle.textContent).toBe('编辑分类')
+    expect(editCatEvents).toContain('submit')
+
+    appModal.close()
+    await showLogsModal(1, 5)
+    logsAll[0]?.()
+    await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(toasts.some((t) => t.includes('获取日志失败'))).toBe(false)
+    expect(logsBrief.length).toBeGreaterThan(0)
+
+    sysAlert('first')
+    expect(() => sysAlert('second')).not.toThrow()
+  })
+
+  it('preserves active category by ID in reloadData when hot tab appears or categories are reordered/removed', async () => {
+    vi.resetModules()
+    let nextNav: unknown[] = []
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ nav: nextNav, config: {} }), { status: 200 })) as typeof fetch
+    setupGlobals({ querySelector: () => null, querySelectorAll: () => [] })
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { reloadData } = await import('../../src/client/refresh')
+
+    const home = mkCat(1, 'Home')
+    const container = mkCat(2, 'Container', [], { children: [mkCat(21, 'Sub', [], { parent_id: 2 })] })
+    const ai = mkCat(3, 'AI')
+    const hot = mkCat(-1, '🔥 常用推荐', [], { sort_order: -999, is_private: 1 })
+
+    navState.data = [home, container, ai]
+    runtime.currentCatIdx = 1
+    runtime.currentSubId = 21
+
+    nextNav = [hot, home, container, ai]
+    await reloadData()
+    expect(runtime.currentCatIdx).toBe(2)
+    expect(navState.data[runtime.currentCatIdx]?.id).toBe(2)
+    expect(runtime.currentSubId).toBe(21)
+
+    nextNav = [ai, home]
+    await reloadData()
+    expect(runtime.currentCatIdx).toBe(0)
+    expect(runtime.currentSubId).toBeNull()
+  })
+
+  it('keeps local search synced on same-parent subcategory clicks and reloadData()', async () => {
+    vi.resetModules()
+    const bus = mkEventBus()
+    const catSec0 = { dataset: { catId: '1' }, classList: mkClassList(['hidden']), querySelectorAll: () => [], querySelector: () => null }
+    const subBtn = {
+      dataset: { subId: '10' },
+      classList: mkClassList(),
+      closest: (s: string) => {
+        const parts = s.split(',').map((p) => p.trim())
+        if (parts.includes('.sub-dropdown-item')) return subBtn
+        return parts.includes('.sub-dropdown') ? { dataset: { parentIdx: '0' } } : null
+      },
+    }
+    const searchResults = { classList: mkClassList([]) }
+    const searchGrid = { innerHTML: '' }
+    const searchInput = { value: 'abc', placeholder: '', addEventListener() {} }
+    let sectionsHtml = ''
+    const linkSections = {
+      get innerHTML() {
+        return sectionsHtml
+      },
+      set innerHTML(val: string) {
+        sectionsHtml = val
+        if (val.includes('id="search-results" class="hidden"')) {
+          searchResults.classList.add('hidden')
+          searchGrid.innerHTML = ''
+        }
+      },
+      querySelector: () => null,
+    }
+    let nextNav: unknown[] = []
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ nav: nextNav, config: {} }), { status: 200 })) as typeof fetch
+    setupGlobals(
+      {
+        activeElement: null,
+        addEventListener: bus.addEventListener,
+        querySelector: (sel: string) => {
+          if (sel === '#search-input') return searchInput
+          if (sel === '#search-results') return searchResults
+          if (sel === '#search-results-grid') return searchGrid
+          if (sel === '#search-empty') return { classList: mkClassList(['hidden']) }
+          if (sel === '#search-clear') return { classList: mkClassList([]), addEventListener() {} }
+          if (sel === '#link-sections') return linkSections
+          return null
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.cat-section') return [catSec0]
+          if (sel === '.sub-dropdown-item') return [subBtn]
+          if (sel === '.search-engine-tab') return [{ dataset: { engine: 'local', url: '' }, className: '', addEventListener() {} }]
+          return []
+        },
+      },
+      { nav_engine: 'local' }
+    )
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { initEvents, initSearchEngines } = await import('../../src/client/events')
+    const { reloadData } = await import('../../src/client/refresh')
+
+    navState.data = [
+      mkCat(1, 'Parent', [mkLink(100, { title: 'Alpha Old', url: 'https://alpha.example.com' })], {
+        children: [mkCat(10, 'Sub10', [], { parent_id: 1 })],
+      }),
+    ]
+    runtime.currentCatIdx = 0
+    runtime.currentSubId = 10
+    runtime.batchMode = false
+    runtime.sortMode = false
+
+    initSearchEngines()
+    initEvents()
+
+    bus.dispatch('click', subBtn)
+    expect(searchResults.classList.contains('hidden')).toBe(true)
+    expect(catSec0.classList.contains('hidden')).toBe(false)
+    expect(searchInput.value).toBe('')
+    expect(runtime.currentSubId).toBe(10)
+
+    searchInput.value = 'alpha'
+    searchResults.classList.remove('hidden')
+    nextNav = [mkCat(1, 'Parent', [mkLink(100, { title: 'Alpha Updated', url: 'https://alpha.example.com' })], { children: [mkCat(10, 'Sub10', [], { parent_id: 1 })] })]
+    await reloadData()
+    expect(searchInput.value).toBe('alpha')
+    expect(searchResults.classList.contains('hidden')).toBe(false)
+    expect(searchGrid.innerHTML).toContain('Alpha Updated')
+
+    searchInput.value = ''
+    await reloadData()
+    expect(searchResults.classList.contains('hidden')).toBe(true)
   })
 })
 

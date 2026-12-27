@@ -5,12 +5,49 @@ import { syncBatchSelectionStyles, toggleCardSelection } from './batch'
 import { $, $$, sysConfirm } from './dom'
 import { loadVisibleLazyImages } from './icons'
 import { deleteLink, showEditCatModal, showEditLinkModal, showLinkActionModal } from './modals'
+import { setSearchRefreshHook } from './refresh'
 import { linkCardHtml } from './render'
 import { disableSort, enableSort } from './sort'
 import { getAllLinks, navState, runtime } from './state'
 
 let currentEngine = localStorage.getItem('nav_engine') || 'google'
 let currentEngineUrl = 'https://www.google.com/search?q='
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+function runLocalSearch(rawQuery: string): void {
+  clearTimeout(searchTimer)
+  const q = rawQuery.trim().toLowerCase()
+  if (!q) return
+  $$('.cat-section').forEach((s) => s.classList.add('hidden'))
+  const results = $('#search-results')
+  const grid = $('#search-results-grid')
+  const empty = $('#search-empty')
+  if (!results || !grid) return
+  results.classList.remove('hidden')
+  const scored: Array<{ link: ReturnType<typeof getAllLinks>[number]; score: number }> = []
+  getAllLinks().forEach((l) => {
+    const title = (l.title || '').toLowerCase()
+    const desc = (l.description || '').toLowerCase()
+    const url = (l.url || '').toLowerCase()
+    let score = 0
+    if (title.includes(q)) score += 100
+    if (desc.includes(q)) score += 10
+    if (url.includes(q)) score += 1
+    if (score > 0) scored.push({ link: l, score })
+  })
+  scored.sort((a, b) => b.score - a.score)
+  grid.innerHTML = scored.map((s) => linkCardHtml(s.link)).join('')
+  empty?.classList.toggle('hidden', scored.length > 0)
+  if (runtime.batchMode) syncBatchSelectionStyles()
+}
+
+export function refreshLocalSearchIfActive(): void {
+  if (currentEngine !== 'local') return
+  const searchInput = $<HTMLInputElement>('#search-input')
+  const q = searchInput?.value?.trim()
+  if (!q) return
+  runLocalSearch(q)
+}
 
 function updateTabStyles(activeIdx: number): void {
   $$('.nav-tab').forEach((t, i) => {
@@ -73,6 +110,8 @@ export function initSearchEngines(): void {
 }
 
 export function initEvents(): void {
+  setSearchRefreshHook(refreshLocalSearchIfActive)
+
   // 分类/子分类切换
   document.addEventListener('click', (e) => {
     const target = e.target as Element | null
@@ -101,18 +140,20 @@ export function initEvents(): void {
     const subItem = target?.closest<HTMLElement>('.sub-dropdown-item')
     if (subItem) {
       const subId = parseInt(subItem.dataset.subId || '', 10)
-      runtime.currentSubId = runtime.currentSubId === subId ? null : subId
       const parentEl = subItem.closest<HTMLElement>('.sub-dropdown')
       const parentIdx = parseInt(parentEl?.dataset.parentIdx || '', 10)
+      const searchResultsEl = $('#search-results')
+      const isSearchActive = Boolean(searchResultsEl && !searchResultsEl.classList.contains('hidden'))
       if (!Number.isNaN(parentIdx) && runtime.currentCatIdx !== parentIdx) {
         runtime.currentCatIdx = parentIdx
         updateTabStyles(runtime.currentCatIdx)
-        $$('.cat-section').forEach((s, i) => s.classList.toggle('hidden', i !== runtime.currentCatIdx))
-        $('#search-results')?.classList.add('hidden')
-        const searchInput = $<HTMLInputElement>('#search-input')
-        if (searchInput) searchInput.value = ''
-        $('#search-clear')?.classList.add('hidden')
       }
+      runtime.currentSubId = !isSearchActive && runtime.currentSubId === subId ? null : subId
+      $$('.cat-section').forEach((s, i) => s.classList.toggle('hidden', i !== runtime.currentCatIdx))
+      searchResultsEl?.classList.add('hidden')
+      const searchInput = $<HTMLInputElement>('#search-input')
+      if (searchInput) searchInput.value = ''
+      $('#search-clear')?.classList.add('hidden')
       $$<HTMLElement>('.sub-dropdown-item').forEach((i) => {
         i.classList.toggle('sub-dropdown-active', parseInt(i.dataset.subId || '', 10) === runtime.currentSubId)
       })
@@ -128,35 +169,6 @@ export function initEvents(): void {
   // 搜索逻辑
   const searchInput = $<HTMLInputElement>('#search-input')
   const searchClear = $('#search-clear')
-
-  let searchTimer: ReturnType<typeof setTimeout> | undefined
-
-  const runLocalSearch = (rawQuery: string): void => {
-    clearTimeout(searchTimer)
-    const q = rawQuery.trim().toLowerCase()
-    if (!q) return
-    $$('.cat-section').forEach((s) => s.classList.add('hidden'))
-    const results = $('#search-results')
-    const grid = $('#search-results-grid')
-    const empty = $('#search-empty')
-    if (!results || !grid) return
-    results.classList.remove('hidden')
-    const scored: Array<{ link: ReturnType<typeof getAllLinks>[number]; score: number }> = []
-    getAllLinks().forEach((l) => {
-      const title = (l.title || '').toLowerCase()
-      const desc = (l.description || '').toLowerCase()
-      const url = (l.url || '').toLowerCase()
-      let score = 0
-      if (title.includes(q)) score += 100
-      if (desc.includes(q)) score += 10
-      if (url.includes(q)) score += 1
-      if (score > 0) scored.push({ link: l, score })
-    })
-    scored.sort((a, b) => b.score - a.score)
-    grid.innerHTML = scored.map((s) => linkCardHtml(s.link)).join('')
-    empty?.classList.toggle('hidden', scored.length > 0)
-    if (runtime.batchMode) syncBatchSelectionStyles()
-  }
 
   const doSearch = (): void => {
     const q = searchInput?.value?.trim()
@@ -241,6 +253,13 @@ export function initEvents(): void {
         e.preventDefault()
         const id = parseInt(card.dataset.linkId || '', 10)
         if (!Number.isNaN(id)) toggleCardSelection(id)
+      }
+      return
+    }
+    if (runtime.sortMode) {
+      const card = target?.closest<HTMLElement>('.link-card[data-link-id]')
+      if (card) {
+        e.preventDefault()
       }
     }
   })

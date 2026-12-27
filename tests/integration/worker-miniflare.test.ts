@@ -945,4 +945,76 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     expect(queriedPublicSuffix).toBe(false)
     expect(suffixRes.headers.get('X-Icon-Source')).toBe('generated')
   })
+
+  it('excludes links under private categories or private parent categories from virtual hot recommendations', async () => {
+    const postAdmin = async (path: string, body: unknown) =>
+      (await (
+        await mf.dispatchFetch(`${ORIGIN}${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+          body: JSON.stringify(body),
+        })
+      ).json()) as { meta: { last_row_id: number } }
+
+    const privCatId = (await postAdmin('/api/category', { title: 'PrivHotCat', is_private: 1 })).meta.last_row_id
+    const childCatId = (
+      await postAdmin('/api/category', { title: 'ChildUnderPrivHot', parent_id: privCatId, is_private: 0 })
+    ).meta.last_row_id
+    const pubCatId = (await postAdmin('/api/category', { title: 'PubHotCat', is_private: 0 })).meta.last_row_id
+
+    try {
+      const privCatLinkId = (
+        await postAdmin('/api/link', {
+          category_id: privCatId,
+          title: 'PrivCatHotLink',
+          url: 'https://priv-cat-hot.example.com',
+          is_private: 0,
+        })
+      ).meta.last_row_id
+      const childLinkId = (
+        await postAdmin('/api/link', {
+          category_id: childCatId,
+          title: 'ChildPrivHotLink',
+          url: 'https://child-priv-hot.example.com',
+          is_private: 0,
+        })
+      ).meta.last_row_id
+      const pubLinkId = (
+        await postAdmin('/api/link', {
+          category_id: pubCatId,
+          title: 'PubHotLink',
+          url: 'https://pub-hot.example.com',
+          is_private: 0,
+        })
+      ).meta.last_row_id
+
+      for (const id of [privCatLinkId, childLinkId, pubLinkId]) {
+        const visitRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+          body: JSON.stringify({ id }),
+        })
+        expect(visitRes.status).toBe(200)
+      }
+
+      const adminData = (await (
+        await mf.dispatchFetch(`${ORIGIN}/api/data`, { headers: { Cookie: adminCookie } })
+      ).json()) as { nav: Array<{ id: number; items: Array<{ url: string }> }> }
+      const hot = adminData.nav.find((c) => c.id === -1)
+      expect(hot).toBeDefined()
+      const hotUrls = hot!.items.map((item) => item.url)
+
+      expect(hotUrls).toContain('https://pub-hot.example.com')
+      expect(hotUrls).not.toContain('https://priv-cat-hot.example.com')
+      expect(hotUrls).not.toContain('https://child-priv-hot.example.com')
+    } finally {
+      for (const id of [childCatId, privCatId, pubCatId]) {
+        await mf.dispatchFetch(`${ORIGIN}/api/category/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
+          body: JSON.stringify({ id }),
+        })
+      }
+    }
+  })
 })
