@@ -941,5 +941,455 @@ describe('Client DOM & Icon fallback', () => {
       ;(globalThis as Record<string, unknown>).HTMLTextAreaElement = origTextArea
     }
   })
+
+  it('suppresses trailing click on long-pressed card even after holding >= 900ms without swallowing other cards or short taps', async () => {
+    vi.resetModules()
+    const origNow = Date.now
+    const origSetTimeout = globalThis.setTimeout
+    const origClearTimeout = globalThis.clearTimeout
+
+    let now = 10000
+    Date.now = () => now
+    const timers = new Map<number, { fn: () => void; ms: number }>()
+    let nextTimerId = 1
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const id = nextTimerId++
+      timers.set(id, { fn, ms: ms ?? 0 })
+      return id as unknown as ReturnType<typeof setTimeout>
+    }) as typeof setTimeout
+    globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+      if (id !== undefined) timers.delete(id as unknown as number)
+    }) as typeof clearTimeout
+
+    const captureListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const visitCalls: Array<{ url: string; body: string }> = []
+    const storage = new Map<string, string>()
+
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, opts?: RequestInit) => {
+      if (String(url) === '/api/visit') {
+        visitCalls.push({ url: String(url), body: String(opts?.body || '') })
+      }
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    }) as typeof fetch
+    ;(globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, String(v))
+      },
+    }
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+        const isCapture = opts === true || Boolean((opts as { capture?: boolean } | undefined)?.capture)
+        const bag = isCapture ? captureListeners : bubbleListeners
+        ;(bag[type] ||= []).push(fn)
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+
+    const dispatch = (type: string, ev: { target: unknown }) => {
+      const event = {
+        ...ev,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() {
+          this.defaultPrevented = true
+        },
+        stopPropagation() {
+          this.stopped = true
+        },
+      }
+      for (const fn of captureListeners[type] || []) {
+        fn(event)
+        if (event.stopped) return event
+      }
+      for (const fn of bubbleListeners[type] || []) {
+        fn(event)
+      }
+      return event
+    }
+
+    const makeCard = (id: number) => {
+      const card = {
+        dataset: { linkId: String(id) },
+        closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
+      }
+      return card
+    }
+
+    try {
+      const { navState, runtime } = await import('../../src/client/state')
+      const { initEvents } = await import('../../src/client/events')
+      const { bindVisitTracking, clearVisitCooldown } = await import('../../src/client/visit')
+
+      navState.data = [
+        {
+          id: 1,
+          title: 'Cat',
+          sort_order: 0,
+          is_private: 0,
+          created_at: 1,
+          updated_at: 1,
+          items: [
+            {
+              id: 10,
+              category_id: 1,
+              title: 'A',
+              url: 'https://a.example.com',
+              description: '',
+              icon: '',
+              sort_order: 0,
+              is_private: 0,
+              visits: 0,
+              created_at: 1,
+              updated_at: 1,
+            },
+            {
+              id: 11,
+              category_id: 1,
+              title: 'B',
+              url: 'https://b.example.com',
+              description: '',
+              icon: '',
+              sort_order: 1,
+              is_private: 0,
+              visits: 0,
+              created_at: 1,
+              updated_at: 1,
+            },
+          ],
+        },
+      ]
+      runtime.isAdmin = true
+      runtime.batchMode = false
+      runtime.sortMode = false
+
+      initEvents()
+      bindVisitTracking()
+
+      const cardA = makeCard(10)
+      const cardB = makeCard(11)
+
+      const firePendingLongPress = () => {
+        const entry = Array.from(timers.entries()).find(([, t]) => t.ms === 500)
+        if (!entry) throw new Error('expected 500ms long-press timer')
+        timers.delete(entry[0])
+        entry[1].fn()
+      }
+
+      // Bug case A: hold >= 900ms (500ms timer fires, slight touchmove, lift at 950ms, synthetic click at 1000ms)
+      now = 10000
+      dispatch('touchstart', { target: cardA })
+      now = 10500
+      firePendingLongPress()
+      now = 10700
+      dispatch('touchmove', { target: cardA })
+      now = 10950
+      dispatch('touchend', { target: cardA })
+      now = 11000
+      const heldClick = dispatch('click', { target: cardA })
+      expect(heldClick.defaultPrevented).toBe(true)
+      expect(heldClick.stopped).toBe(true)
+      expect(visitCalls).toHaveLength(0)
+
+      // Control 1: clicking a different card immediately after long-pressing cardA is not swallowed
+      now = 15000
+      dispatch('touchstart', { target: cardA })
+      now = 15500
+      firePendingLongPress()
+      now = 15600
+      dispatch('touchend', { target: cardA })
+      now = 15700
+      const otherClick = dispatch('click', { target: cardB })
+      expect(otherClick.defaultPrevented).toBe(false)
+      expect(visitCalls).toHaveLength(1)
+      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 11 }))
+
+      // Control 2: short tap (< 500ms) on cardA still records visit
+      visitCalls.length = 0
+      clearVisitCooldown(10)
+      now = 20000
+      dispatch('touchstart', { target: cardA })
+      now = 20120
+      dispatch('touchend', { target: cardA })
+      now = 20140
+      dispatch('click', { target: cardA })
+      expect(visitCalls).toHaveLength(1)
+      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 10 }))
+
+      // Control 3: touchcancel after long-press suppresses trailing synthetic click, then expires after 600ms
+      visitCalls.length = 0
+      clearVisitCooldown(10)
+      now = 30000
+      dispatch('touchstart', { target: cardA })
+      now = 30500
+      firePendingLongPress()
+      now = 30800
+      dispatch('touchcancel', { target: cardA })
+      now = 30850
+      const canceledTrailingClick = dispatch('click', { target: cardA })
+      expect(canceledTrailingClick.defaultPrevented).toBe(true)
+      expect(visitCalls).toHaveLength(0)
+
+      now = 31500
+      const freshClick = dispatch('click', { target: cardA })
+      expect(freshClick.defaultPrevented).toBe(false)
+      expect(visitCalls).toHaveLength(1)
+      expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 10 }))
+    } finally {
+      Date.now = origNow
+      globalThis.setTimeout = origSetTimeout
+      globalThis.clearTimeout = origClearTimeout
+    }
+  })
+
+  it('guards .link-card-actions container in both SSR/CSR markup and click/visit handlers', async () => {
+    vi.resetModules()
+    const captureListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const visitCalls: Array<{ url: string; body: string }> = []
+    const storage = new Map<string, string>()
+
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL, opts?: RequestInit) => {
+      if (String(url) === '/api/visit') {
+        visitCalls.push({ url: String(url), body: String(opts?.body || '') })
+      }
+      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    }) as typeof fetch
+    ;(globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, String(v))
+      },
+    }
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      addEventListener: (type: string, fn: (e: unknown) => void, opts?: unknown) => {
+        const isCapture = opts === true || Boolean((opts as { capture?: boolean } | undefined)?.capture)
+        const bag = isCapture ? captureListeners : bubbleListeners
+        ;(bag[type] ||= []).push(fn)
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+
+    const dispatch = (type: string, ev: { target: unknown }) => {
+      const event = {
+        ...ev,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() {
+          this.defaultPrevented = true
+        },
+        stopPropagation() {
+          this.stopped = true
+        },
+      }
+      for (const fn of captureListeners[type] || []) {
+        fn(event)
+        if (event.stopped) return event
+      }
+      for (const fn of bubbleListeners[type] || []) {
+        fn(event)
+      }
+      return event
+    }
+
+    const { LinkCard } = await import('../../src/components/LinkCard')
+    const { linkCardHtml } = await import('../../src/client/render')
+    const { runtime } = await import('../../src/client/state')
+    const { initEvents } = await import('../../src/client/events')
+    const { bindVisitTracking } = await import('../../src/client/visit')
+
+    runtime.isAdmin = true
+    runtime.batchMode = false
+    runtime.sortMode = false
+
+    const sampleLink = {
+      id: 42,
+      category_id: 1,
+      title: 'Example',
+      url: 'https://example.com',
+      description: '',
+      icon: '',
+      sort_order: 0,
+      is_private: 0,
+      visits: 0,
+      created_at: 1,
+      updated_at: 1,
+    }
+
+    expect(String(LinkCard({ link: sampleLink, isAdmin: true }))).toContain('link-card-actions')
+    expect(linkCardHtml(sampleLink)).toContain('link-card-actions')
+
+    initEvents()
+    bindVisitTracking()
+
+    const card = {
+      dataset: { linkId: '42' },
+      closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
+    }
+    const actionsWrapper = {
+      dataset: {},
+      closest: (sel: string) => {
+        const parts = sel.split(',').map((s) => s.trim())
+        if (parts.includes('.link-card-actions')) return actionsWrapper
+        if (parts.includes('.link-card')) return card
+        return null
+      },
+    }
+
+    const wrapperClick = dispatch('click', { target: actionsWrapper })
+    expect(wrapperClick.defaultPrevented).toBe(true)
+    expect(visitCalls).toHaveLength(0)
+
+    const cardClick = dispatch('click', { target: card })
+    expect(cardClick.defaultPrevented).toBe(false)
+    expect(visitCalls).toHaveLength(1)
+    expect(visitCalls[0]?.body).toBe(JSON.stringify({ id: 42 }))
+  })
+
+  it('syncs in-memory navState visits optimistically across virtual/nested categories and safely rolls back on failure', async () => {
+    vi.resetModules()
+    const bubbleListeners: Record<string, Array<(e: unknown) => void>> = {}
+    const storage = new Map<string, string>()
+
+    let fetchHandler: (url: RequestInfo | URL, opts?: RequestInit) => Promise<Response> = async () =>
+      new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
+    globalThis.fetch = vi.fn((url: RequestInfo | URL, opts?: RequestInit) => fetchHandler(url, opts)) as typeof fetch
+    ;(globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, String(v))
+      },
+    }
+    ;(globalThis as Record<string, unknown>).window = {
+      location: { origin: 'https://nav.test', pathname: '/admin', search: '' },
+      __NAV_STATE__: { data: [], config: {}, isRoot: true, isAdmin: true },
+    }
+    ;(globalThis as Record<string, unknown>).document = {
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        ;(bubbleListeners[type] ||= []).push(fn)
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+
+    const dispatchClick = (card: unknown) => {
+      const event = {
+        target: card,
+        defaultPrevented: false,
+        preventDefault() {
+          this.defaultPrevented = true
+        },
+        stopPropagation() {},
+      }
+      for (const fn of bubbleListeners.click || []) fn(event)
+    }
+    const makeCard = (id: number) => {
+      const card = {
+        dataset: { linkId: String(id) },
+        closest: (sel: string) => (sel.split(',').some((s) => s.trim() === '.link-card') ? card : null),
+      }
+      return card
+    }
+    const flushMicrotasks = async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 0))
+    }
+
+    const { navState, runtime } = await import('../../src/client/state')
+    const { bindVisitTracking, clearVisitCooldown } = await import('../../src/client/visit')
+
+    const link10 = {
+      id: 10,
+      category_id: 1,
+      title: 'Ten',
+      url: 'https://ten.example.com',
+      description: '',
+      icon: '',
+      sort_order: 0,
+      is_private: 0,
+      visits: 0,
+      created_at: 1,
+      updated_at: 1,
+    }
+    const copyOfLink10 = { ...link10 }
+    const link20 = {
+      id: 20,
+      category_id: 2,
+      title: 'Twenty',
+      url: 'https://twenty.example.com',
+      description: '',
+      icon: '',
+      sort_order: 0,
+      is_private: 0,
+      visits: 2,
+      created_at: 1,
+      updated_at: 1,
+    }
+
+    navState.data = [
+      { id: -1, title: '🔥 常用推荐', sort_order: -999, is_private: 1, created_at: 0, updated_at: 0, items: [copyOfLink10] },
+      {
+        id: 1,
+        title: 'Parent',
+        sort_order: 0,
+        is_private: 0,
+        created_at: 1,
+        updated_at: 1,
+        items: [link10],
+        children: [{ id: 2, parent_id: 1, title: 'Child', sort_order: 1, is_private: 0, created_at: 1, updated_at: 1, items: [link20] }],
+      },
+    ]
+    runtime.isAdmin = true
+    runtime.batchMode = false
+    runtime.sortMode = false
+    bindVisitTracking()
+
+    // 1. 200 OK updates both normal and virtual category copies synchronously
+    dispatchClick(makeCard(10))
+    expect(link10.visits).toBe(1)
+    expect(copyOfLink10.visits).toBe(1)
+    await flushMicrotasks()
+    expect(link10.visits).toBe(1)
+    expect(copyOfLink10.visits).toBe(1)
+
+    // 2. Non-OK response increments optimistically then rolls back
+    fetchHandler = async () => new Response('err', { status: 500 })
+    dispatchClick(makeCard(20))
+    expect(link20.visits).toBe(3)
+    await flushMicrotasks()
+    expect(link20.visits).toBe(2)
+
+    // 3. Deferred rejection after navState.data replacement does not corrupt fresh data
+    clearVisitCooldown(20)
+    let rejectDeferred!: (err: Error) => void
+    fetchHandler = () =>
+      new Promise<Response>((_, reject) => {
+        rejectDeferred = reject
+      })
+    dispatchClick(makeCard(20))
+    expect(link20.visits).toBe(3)
+
+    const freshLink20 = { ...link20, visits: 9 }
+    navState.data = [
+      { id: 1, title: 'Fresh', sort_order: 0, is_private: 0, created_at: 1, updated_at: 1, items: [freshLink20] },
+    ]
+    rejectDeferred(new Error('network down'))
+    await flushMicrotasks()
+    expect(freshLink20.visits).toBe(9)
+  })
 })
 

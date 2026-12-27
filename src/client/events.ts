@@ -230,6 +230,11 @@ export function initEvents(): void {
       })
       return
     }
+    if (target?.closest('.link-card-actions')) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     if (runtime.batchMode) {
       const card = target?.closest<HTMLElement>('.link-card[data-link-id]')
       if (card) {
@@ -241,19 +246,28 @@ export function initEvents(): void {
   })
 
   // 移动端长按编辑/删除
+  const LONG_PRESS_CLICK_SUPPRESS_MS = 600
   let longPressTimer: ReturnType<typeof setTimeout> | undefined
-  let longPressTriggeredAt = 0
+  let longPressActive = false
+  let longPressEndedAt = 0
+  let longPressCard: HTMLElement | null = null
 
   document.addEventListener(
     'touchstart',
     (e) => {
       if (!runtime.isAdmin || runtime.batchMode || runtime.sortMode) return
-      const card = (e.target as Element | null)?.closest<HTMLElement>('.link-card')
+      const target = e.target as Element | null
+      if (target?.closest('.link-card-actions, .edit-link-btn, .delete-link-btn')) return
+      const card = target?.closest<HTMLElement>('.link-card')
       if (!card) return
       clearTimeout(longPressTimer)
-      longPressTriggeredAt = 0
+      longPressActive = false
+      longPressEndedAt = 0
+      longPressCard = null
       longPressTimer = setTimeout(() => {
-        longPressTriggeredAt = Date.now()
+        longPressActive = true
+        longPressEndedAt = 0
+        longPressCard = card
         const id = parseInt(card.dataset.linkId || '', 10)
         const link = getAllLinks().find((l) => l.id === id)
         if (link) showLinkActionModal(link)
@@ -262,32 +276,38 @@ export function initEvents(): void {
     { passive: true }
   )
 
-  document.addEventListener('touchend', () => {
+  const finishLongPressTouch = (): void => {
     clearTimeout(longPressTimer)
-  })
+    if (longPressActive) {
+      longPressActive = false
+      longPressEndedAt = Date.now()
+    }
+  }
+
+  document.addEventListener('touchend', finishLongPressTouch)
 
   document.addEventListener('touchmove', () => {
     clearTimeout(longPressTimer)
   })
 
-  document.addEventListener('touchcancel', () => {
-    clearTimeout(longPressTimer)
-  })
+  document.addEventListener('touchcancel', finishLongPressTouch)
 
   document.addEventListener(
     'click',
     (e) => {
-      if (!longPressTriggeredAt) return
-      const isRecent = Date.now() - longPressTriggeredAt < 400
-      if (!isRecent) {
-        longPressTriggeredAt = 0
+      if (!longPressActive && !longPressEndedAt) return
+      if (!longPressActive && Date.now() - longPressEndedAt >= LONG_PRESS_CLICK_SUPPRESS_MS) {
+        longPressEndedAt = 0
+        longPressCard = null
         return
       }
-      const targetCard = (e.target as Element | null)?.closest('.link-card')
-      if (targetCard) {
+      const targetCard = (e.target as Element | null)?.closest<HTMLElement>('.link-card')
+      if (targetCard && (!longPressCard || targetCard === longPressCard)) {
         e.preventDefault()
         e.stopPropagation()
-        longPressTriggeredAt = 0
+        longPressActive = false
+        longPressEndedAt = 0
+        longPressCard = null
       }
     },
     true

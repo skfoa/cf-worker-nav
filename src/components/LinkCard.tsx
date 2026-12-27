@@ -31,7 +31,7 @@ export const LinkCard: FC<LinkCardProps> = ({ link, isAdmin, lazy = false }) => 
     >
       {/* 管理按钮 */}
       {isAdmin && (
-        <div class="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex gap-0.5">
+        <div class="link-card-actions absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex gap-0.5">
           <button
             type="button"
             class="btn btn-ghost btn-xs btn-circle edit-link-btn text-xs"

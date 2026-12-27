@@ -188,7 +188,7 @@ export function linkCardHtml(link: Link, isLazy = false): string {
   const { iconSrc, originalIcon, isInline } = getClientIconSrc(link)
   const shouldLazy = isLazy && !isInline
   const adminBtns = runtime.isAdmin
-    ? '<div class="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex gap-0.5">' +
+    ? '<div class="link-card-actions absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex gap-0.5">' +
       '<button type="button" class="btn btn-ghost btn-xs btn-circle edit-link-btn text-xs" data-link-id="' +
       link.id +
       '">✏️</button>' +

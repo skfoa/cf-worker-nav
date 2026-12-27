@@ -1,7 +1,8 @@
 /**
  * src/client/visit.ts - 点击上报（30 分钟同书签去重冷却）
  */
-import { runtime } from './state'
+import type { CategoryWithItems } from './types'
+import { navState, runtime } from './state'
 
 const VISIT_COOLDOWN_MS = 30 * 60 * 1000
 const VISIT_STORAGE_KEY = 'nav_visit_ts'
@@ -43,20 +44,45 @@ export function clearVisitCooldown(linkId: number): void {
   }
 }
 
+function adjustLocalLinkVisits(categories: CategoryWithItems[], linkId: number, delta: number): void {
+  for (const cat of categories) {
+    for (const item of cat.items) {
+      if (item.id === linkId) {
+        item.visits = Math.max(0, (item.visits || 0) + delta)
+      }
+    }
+    if (cat.children) {
+      adjustLocalLinkVisits(cat.children, linkId, delta)
+    }
+  }
+}
+
 export function bindVisitTracking(): void {
   document.addEventListener('click', (e) => {
     if (runtime.sortMode || runtime.batchMode || e.defaultPrevented) return
     const target = e.target as Element | null
-    if (!target || target.closest('.edit-link-btn, .delete-link-btn')) return
+    if (!target || target.closest('.link-card-actions, .edit-link-btn, .delete-link-btn')) return
     const card = target.closest<HTMLElement>('.link-card')
     if (card?.dataset.linkId) {
       const id = parseInt(card.dataset.linkId, 10)
       if (!Number.isNaN(id) && shouldRecordVisit(id)) {
+        const dataSnapshot = navState.data
+        adjustLocalLinkVisits(dataSnapshot, id, 1)
         fetch('/api/visit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
-        }).catch(() => {})
+        })
+          .then((res) => {
+            if (!res.ok && navState.data === dataSnapshot) {
+              adjustLocalLinkVisits(dataSnapshot, id, -1)
+            }
+          })
+          .catch(() => {
+            if (navState.data === dataSnapshot) {
+              adjustLocalLinkVisits(dataSnapshot, id, -1)
+            }
+          })
       }
     }
   })
