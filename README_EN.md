@@ -34,7 +34,7 @@ An open-source personal bookmark startpage built on Cloudflare Workers + D1, fea
 - **Two-level Categories**: Top-level categories and subcategories with hover dropdowns on desktop, tap toggle on mobile, and right-click edit/delete when logged in.
 - **Drag Sorting & Batch Actions**: Lazy-loaded `SortableJS` drag-and-drop sorting, plus multi-select mode to move categories, toggle privacy, switch to local letter icons, or delete in bulk.
 - **Metadata & Icon Management**: One-click auto-fill for blank link fields; toggle "Use local letter icon" (or set icon to `letter`) to emit inline SVGs with zero external requests. IP/`localhost` links default to local letter avatars automatically; purge and immediately reload individual icons from the edit modal.
-- **Popular Links**: Tracks clicks (30-minute per-device cooldown) and displays the top 24 public bookmarks at the top for logged-in admins, with per-link reset.
+- **Popular Links**: Tracks clicks (30-minute per-device cooldown) and displays the top 24 bookmarks at the top for logged-in admins, with per-link reset.
 - **Search, Themes & Shortcuts**: Local search (ranked by title > description > URL), external search engine switcher, dark/light themes, `Ctrl/Cmd + K` to focus search, `Esc` to close/clear, and `Enter` to open the top local match.
 - **Settings, Import/Export & Read-only Tokens**: Update site title and background URL, export JSON backups, import JSON or Chrome/Edge/Firefox HTML bookmarks (skips non-`http/https` URLs and inline icons, flattens >2-level folders, auto-chunks uploads), manage read-only API tokens, inspect paginated security logs, and add to home screen (no offline Service Worker cache).
 

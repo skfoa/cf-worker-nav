@@ -61,13 +61,9 @@ export class DAO {
          ORDER BY l.sort_order ASC, l.id ASC`
 
     const hotSql = `
-      SELECT l.* FROM links l
-      INNER JOIN categories c ON l.category_id = c.id
-      WHERE l.visits > 0
-        AND COALESCE(c.is_private, 0) = 0
-        AND (c.parent_id IS NULL OR c.parent_id IN (SELECT id FROM categories WHERE COALESCE(is_private, 0) = 0))
-        AND COALESCE(l.is_private, 0) = 0
-      ORDER BY l.visits DESC
+      SELECT * FROM links
+      WHERE visits > 0
+      ORDER BY visits DESC
       LIMIT 24
     `
 

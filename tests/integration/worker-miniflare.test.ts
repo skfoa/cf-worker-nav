@@ -946,7 +946,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     expect(suffixRes.headers.get('X-Icon-Source')).toBe('generated')
   })
 
-  it('excludes links under private categories or private parent categories from virtual hot recommendations', async () => {
+  it('includes visited links from private categories, private parent categories, and individual private links in logged-in hot recommendations while hiding all of them from guests', async () => {
     const postAdmin = async (path: string, body: unknown) =>
       (await (
         await mf.dispatchFetch(`${ORIGIN}${path}`, {
@@ -987,8 +987,16 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
           is_private: 0,
         })
       ).meta.last_row_id
+      const privSingleLinkId = (
+        await postAdmin('/api/link', {
+          category_id: pubCatId,
+          title: 'PrivSingleHotLink',
+          url: 'https://priv-single-hot.example.com',
+          is_private: 1,
+        })
+      ).meta.last_row_id
 
-      for (const id of [privCatLinkId, childLinkId, pubLinkId]) {
+      for (const id of [privCatLinkId, childLinkId, pubLinkId, privSingleLinkId]) {
         const visitRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
@@ -1005,8 +1013,17 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
       const hotUrls = hot!.items.map((item) => item.url)
 
       expect(hotUrls).toContain('https://pub-hot.example.com')
-      expect(hotUrls).not.toContain('https://priv-cat-hot.example.com')
-      expect(hotUrls).not.toContain('https://child-priv-hot.example.com')
+      expect(hotUrls).toContain('https://priv-cat-hot.example.com')
+      expect(hotUrls).toContain('https://child-priv-hot.example.com')
+      expect(hotUrls).toContain('https://priv-single-hot.example.com')
+
+      await new Promise((r) => setTimeout(r, 150))
+      const guestHtml = await (await mf.dispatchFetch(`${ORIGIN}/`)).text()
+      expect(guestHtml).toContain('https://pub-hot.example.com')
+      expect(guestHtml).not.toContain('🔥 常用推荐')
+      expect(guestHtml).not.toContain('https://priv-cat-hot.example.com')
+      expect(guestHtml).not.toContain('https://child-priv-hot.example.com')
+      expect(guestHtml).not.toContain('https://priv-single-hot.example.com')
     } finally {
       for (const id of [childCatId, privCatId, pubCatId]) {
         await mf.dispatchFetch(`${ORIGIN}/api/category/delete`, {
