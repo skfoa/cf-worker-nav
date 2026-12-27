@@ -58,6 +58,8 @@ if (runtime.isAdmin) {
   loadAdminScripts()
 }
 initEvents()
-bindVisitTracking()
+if (runtime.isAdmin) {
+  bindVisitTracking()
+}
 initImageErrorFallback()
 loadVisibleLazyImages($('.cat-section:not(.hidden)'))

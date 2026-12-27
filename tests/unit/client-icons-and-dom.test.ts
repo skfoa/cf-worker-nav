@@ -1145,7 +1145,8 @@ describe('Client interaction & state regression guards', () => {
     vi.resetModules()
     const bus = mkEventBus()
     let fetchImpl: () => Promise<Response> = async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 })
-    globalThis.fetch = vi.fn(() => fetchImpl()) as typeof fetch
+    const fetchMock = vi.fn(() => fetchImpl())
+    globalThis.fetch = fetchMock as typeof fetch
     setupGlobals({ addEventListener: bus.addEventListener, querySelector: () => null, querySelectorAll: () => [] })
     const flush = async () => {
       await Promise.resolve()
@@ -1163,12 +1164,27 @@ describe('Client interaction & state regression guards', () => {
       mkCat(-1, '🔥 常用推荐', [copy10], { sort_order: -999, is_private: 1 }),
       mkCat(1, 'Parent', [link10], { children: [mkCat(2, 'Child', [link20], { parent_id: 1 })] }),
     ]
-    runtime.isAdmin = true
+    runtime.isAdmin = false
     runtime.batchMode = false
     runtime.sortMode = false
     bindVisitTracking()
 
     bus.dispatch('click', mkCard(10))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(link10.visits).toBe(0)
+    expect(copy10.visits).toBe(0)
+    expect(localStorage.getItem('nav_visit_ts')).toBeNull()
+
+    runtime.isAdmin = true
+    bus.dispatch('click', mkCard(10))
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/visit',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        body: JSON.stringify({ id: 10 }),
+      })
+    )
     expect(link10.visits).toBe(1)
     expect(copy10.visits).toBe(1)
     await flush()

@@ -153,6 +153,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
       ['GET', '/api/token/list', null],
       ['GET', '/api/logs', null],
       ['POST', '/api/icon/purge', { domain: 'example.com' }],
+      ['POST', '/api/visit', { id: 1 }],
     ] as const) {
       const r = await mf.dispatchFetch(`${ORIGIN}${path}`, {
         method,
@@ -218,21 +219,31 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
     expect(impData.count).toBe(1)
     expect(impData.skipped_count).toBe(3)
 
-    // /visit 阻止前缀欺骗并允许精确同源
+    // /visit 仅限 Root 管理员且阻止前缀欺骗，允许精确同源
     const before = await db.prepare('SELECT visits FROM links WHERE id = 1').first<{ visits: number }>()
+    const guestVisitRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Referer: `${ORIGIN}/` },
+      body: JSON.stringify({ id: 1 }),
+    })
+    expect(guestVisitRes.status).toBe(404)
+    const afterGuest = await db.prepare('SELECT visits FROM links WHERE id = 1').first<{ visits: number }>()
+    expect(afterGuest?.visits).toBe(before?.visits)
+
     await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Referer: `${ORIGIN}.evil.com/` },
+      headers: { 'Content-Type': 'application/json', Referer: `${ORIGIN}.evil.com/`, Cookie: adminCookie },
       body: JSON.stringify({ id: 1 }),
     })
     const afterSpoof = await db.prepare('SELECT visits FROM links WHERE id = 1').first<{ visits: number }>()
     expect(afterSpoof?.visits).toBe(before?.visits)
 
-    await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
+    const adminVisitRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Referer: `${ORIGIN}/` },
+      headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Referer: `${ORIGIN}/`, Cookie: adminCookie },
       body: JSON.stringify({ id: 1 }),
     })
+    expect(adminVisitRes.status).toBe(200)
     const afterOk = await db.prepare('SELECT visits FROM links WHERE id = 1').first<{ visits: number }>()
     expect(afterOk?.visits).toBe((before?.visits || 0) + 1)
   })
@@ -999,7 +1010,7 @@ describe('Worker end-to-end integration (Miniflare workerd + D1)', () => {
       for (const id of [privCatLinkId, childLinkId, pubLinkId, privSingleLinkId]) {
         const visitRes = await mf.dispatchFetch(`${ORIGIN}/api/visit`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+          headers: { 'Content-Type': 'application/json', Origin: ORIGIN, Cookie: adminCookie },
           body: JSON.stringify({ id }),
         })
         expect(visitRes.status).toBe(200)

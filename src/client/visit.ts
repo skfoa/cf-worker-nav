@@ -59,7 +59,7 @@ function adjustLocalLinkVisits(categories: CategoryWithItems[], linkId: number, 
 
 export function bindVisitTracking(): void {
   document.addEventListener('click', (e) => {
-    if (runtime.sortMode || runtime.batchMode || e.defaultPrevented) return
+    if (!runtime.isAdmin || runtime.sortMode || runtime.batchMode || e.defaultPrevented) return
     const target = e.target as Element | null
     if (!target || target.closest('.link-card-actions, .edit-link-btn, .delete-link-btn')) return
     const card = target.closest<HTMLElement>('.link-card')
@@ -70,6 +70,7 @@ export function bindVisitTracking(): void {
         adjustLocalLinkVisits(dataSnapshot, id, 1)
         fetch('/api/visit', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id }),
         })

@@ -75,8 +75,8 @@ api.get('/config', async (c) => {
   }
 })
 
-// [POST] 点击上报 (无需鉴权，校验来源)
-api.post('/visit', async (c) => {
+// [POST] 点击上报 (仅限 Root 管理员，校验来源)
+api.post('/visit', requireAuth, requireRoot, async (c) => {
   try {
     const referer = c.req.header('Referer') || ''
     const origin = c.req.header('Origin') || ''
